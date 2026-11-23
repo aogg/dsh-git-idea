@@ -257,6 +257,94 @@
           onClick: clickPlain(function () { if (typeof acts.onShowHistory === 'function') acts.onShowHistory(pathsArg()) }),
         })
 
+      /* ── 第四组：资源管理（只在工作区树上出现）──
+
+         这一组对历史那两棵树整组不画：那两棵树的路径是提交里的，跟「磁盘上现在这个
+         文件叫什么、还在不在、要不要忽略」无关 —— 在提交树上放「删除」，删掉的会是
+         工作区里的另一个东西，那是把两件事画成一个按钮。
+
+         三件各自的口径：
+           · 添加到忽略 —— 写 .gitignore / info/exclude。已跟踪的路径置灰：gitignore
+             只作用于未跟踪路径，对已经在索引里的文件写规则不会生效（这句话不写进
+             悬停，读者点完没反应只会以为面板坏了）。规则原文由 src/shared/
+             fileops-rule.js 算 —— 与宿主真正落盘的是同一份实现，title 承诺什么、
+             写进去的就是什么。
+           · 重命名 / 删除 —— 纯文件系统动作，与 git 无关。删除沿用本文件的两段式
+             确认（clickArm / armedOf），目录连里面的文件一起删。 */
+      const inWorktree = listKind === 'worktree'
+      const pathText = onePath()
+      const dirLike = isDir === true || pathText.slice(-1) === '/' || pathText.slice(-1) === '\\'
+      const relForRule = pathText.replace(/[\\/]+$/, '')
+      const currentRule = ignoreRuleLine(relForRule, ignoreDirOf(relForRule), dirLike)
+      const rootRule = ignoreRuleLine(relForRule, '', dirLike)
+      const trackedIgnoreWhy = '已经进了版本管理的路径写进忽略规则不会生效'
+        + ' —— 先 git rm --cached 把它变成未跟踪，再忽略'
+      const ignoreWhy = busyBlock === true ? whyBusy
+        : (isUntracked !== true ? trackedIgnoreWhy
+          : (relForRule.length === 0 ? '这一行没有路径 —— 没法算出一条忽略规则' : ''))
+      const ignoreDisabled = busyBlock === true || isUntracked !== true || relForRule.length === 0
+      const ignoreOne = function (key, label, saidScope, title) {
+        return item(key, label, ignoreDisabled !== true ? title : ignoreWhy, {
+          disabled: ignoreDisabled,
+          onClick: clickPlain(function () {
+            if (typeof acts.onIgnore === 'function') acts.onIgnore(saidScope)
+          }),
+        })
+      }
+      const ignoreSub = inWorktree !== true ? null : h(MenuSub, {
+        key: 'ignore', label: '添加到忽略',
+        disabled: ignoreDisabled,
+        title: ignoreDisabled !== true
+          ? '添加到忽略：悬停展开 —— 往当前目录的 .gitignore / 仓库根的 .gitignore /'
+            + ' 这个仓库的 .git/info/exclude 各写一条规则（三条都只影响之后新出现的未跟踪路径）'
+          : '写到哪一条都不生效：' + ignoreWhy,
+      },
+        ignoreOne('ignore-current', '在当前目录添加忽略', 'current',
+          '在当前目录添加忽略：往 ' + ignoreFileRelFor(relForRule, 'current') + ' 追加一行 ' + currentRule
+          + ' —— 规则相对那个 .gitignore 所在的目录（' + (ignoreDirOf(relForRule).length > 0 ? ignoreDirOf(relForRule) : '仓库根')
+          + '）、以 / 锚定在这一层，不会误伤更深目录里的同名文件；只影响之后新出现的未跟踪路径'),
+        ignoreOne('ignore-root', '在根目录添加忽略', 'root',
+          '在根目录添加忽略：往 ' + ignoreFileRelFor(relForRule, 'root') + '（仓库根）追加一行 ' + rootRule
+          + ' —— 以 / 锚定在仓库根；只影响之后新出现的未跟踪路径'),
+        ignoreOne('ignore-exclude', '写入 .git/info/exclude', 'exclude',
+          '写入 .git/info/exclude：往 ' + ignoreFileRelFor(relForRule, 'exclude') + ' 追加一行 ' + rootRule
+          + ' —— 那是这个仓库 git 目录下的 info/exclude（worktree / submodule 的真实位置由'
+          + ' git rev-parse --git-path 给出），只对这份本地仓库生效、不进版本库；只影响之后新出现的未跟踪路径'))
+
+      /* 重命名：点开是一个贴着右键位置的小浮层（80-panel.js 的 FileRenameBox），
+         不是 window.prompt —— 原生 prompt 在面板里会挡住右键位置、也没法预选主名。
+         已跟踪的路径改名后 git 会显示成「删除 + 新的未跟踪」，这是预期，写进悬停。 */
+      const renameItem = inWorktree !== true ? null : item('rename-file', '重命名…',
+        busyBlock === true ? whyBusy
+          : '重命名：只改这一层目录下的名字（不改父目录、不做跨目录移动）—— 纯文件系统改名，不走 git'
+            + (isUntracked !== true ? '。已跟踪的路径改名后 git 会显示成删除 + 新的未跟踪，这是预期' : ''),
+        {
+          disabled: busyBlock === true,
+          onClick: clickPlain(function () {
+            if (typeof acts.onRenameFile === 'function') acts.onRenameFile(first)
+          }),
+        })
+
+      /* 删除：直接删文件/目录（目录连里面的文件一起），走文件系统、不走 git ——
+         与「删除所选更改（git clean -fd）」的分工写进 title：那一项只动未跟踪的、
+         走 git；这一项已跟踪的也删（删完 git 会显示成删除）。破坏性动作，两段式。 */
+      const removeArmed = armedOf('remove') === true
+      const removeSaid = dirLike === true ? '这个目录（连同里面的文件一起删除，找不回）' : '这个文件（找不回）'
+      const removeItem = inWorktree !== true ? null : item('remove-file',
+        removeArmed === true ? '确认删除' + (dirLike === true ? '（连同里面的文件）' : '') : '删除',
+        busyBlock === true ? whyBusy
+          : (removeArmed === true
+            ? '再点一次执行：直接删掉' + removeSaid + ' —— 已跟踪的路径删完 git 会显示成删除'
+            : '删除：直接删掉' + removeSaid + '，走文件系统、不走 git'
+              + '（与「删除所选更改」不同：那一项是 git clean -fd，只删未跟踪的；这一项已跟踪的也删）。需再点一次确认'),
+        {
+          danger: removeArmed === true,
+          disabled: busyBlock === true,
+          onClick: clickArm('remove', function () {
+            if (typeof acts.onRemove === 'function') acts.onRemove(first)
+          }),
+        })
+
       const out = []
       if (compareLocal !== null) out.push(compareLocal)
       out.push(openFile, showDiff, copyPatch)
@@ -268,6 +356,10 @@
       }
       out.push(h('div', { key: 'sep-3', className: 'dsh-git-menu-sep' }))
       out.push(history)
+      if (ignoreSub !== null) {
+        out.push(h('div', { key: 'sep-4', className: 'dsh-git-menu-sep' }))
+        out.push(ignoreSub, renameItem, removeItem)
+      }
       return out
     }
 

@@ -46,9 +46,15 @@ const ROOT = new URL('..', import.meta.url).pathname
 console.log('')
 console.log('=== fileMenuItems：copy-patch 项与启停矩阵 ===')
 const menuSrc = fs.readFileSync(ROOT + 'src/client/61-filemenu.js', 'utf8')
-const menuApi = new Function('h', 'text', menuSrc + '\nreturn { fileMenuItems: fileMenuItems, fileMenuTarget: fileMenuTarget }')(
-  (type, props) => ({ type: type, props: Object.assign({}, props) }),
-  (v) => (typeof v === 'string' ? v : ''))
+/* 「添加到忽略」的规则原文来自 src/shared/fileops-rule.js（两个产物共用的纯函数），
+   MenuSub 是 80-panel.js 的同作用域组件（二级子菜单）—— 求值环境两样都要备好，
+   与 gp59 同一套做法；本套件只读菜单项的 disabled/title，不渲染。 */
+const ruleSrc = fs.readFileSync(ROOT + 'src/shared/fileops-rule.js', 'utf8')
+const menuApi = new Function('h', 'text', 'MenuSub', ruleSrc + '\n' + menuSrc
+  + '\nreturn { fileMenuItems: fileMenuItems, fileMenuTarget: fileMenuTarget }')(
+  (type, props, kids) => ({ type: type, props: Object.assign({ children: kids }, props) }),
+  (v) => (typeof v === 'string' ? v : ''),
+  'MenuSub')
 const find = (items, key) => items.find((el) => el.props.key === key)
 const COMMIT = { listKind: 'commit', repo: '', rev: 'aaa1111bbb2222', paths: [{ path: 'src/a.js', dir: false, untracked: false, staged: false }] }
 const RANGE = { listKind: 'range', repo: '', rev: 'aaa1111bbb2222', paths: [{ path: 'src/a.js', dir: false, untracked: false, staged: false }] }

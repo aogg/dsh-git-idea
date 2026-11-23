@@ -50,10 +50,17 @@ ok('选中行的背景还是原样（这条改动不许碰它）',
 console.log('')
 console.log('=== fileMenuItems：启用/置灰矩阵 ===')
 const menuSrc = fs.readFileSync(ROOT + 'src/client/61-filemenu.js', 'utf8')
+/* 「添加到忽略」的规则原文由 src/shared/fileops-rule.js 算（两个产物共用的纯函数）：
+   这里的求值环境要把那一份也带上，否则菜单一碰工作区行就 ReferenceError。
+   MenuSub 是 80-panel.js 的同作用域组件（二级子菜单），求值时给个透传替身即可 ——
+   本套件只读菜单项的 disabled/title，不渲染。 */
+const ruleSrc = fs.readFileSync(ROOT + 'src/shared/fileops-rule.js', 'utf8')
 const treeSrc = fs.readFileSync(ROOT + 'src/client/44-treerow.js', 'utf8')
-const menuApi = new Function('h', 'text', menuSrc + '\nreturn { fileMenuItems: fileMenuItems, fileMenuTarget: fileMenuTarget }')(
-  (type, props) => ({ type: type, props: Object.assign({}, props) }),
-  (v) => (typeof v === 'string' ? v : ''))
+const menuApi = new Function('h', 'text', 'MenuSub', ruleSrc + '\n' + menuSrc
+  + '\nreturn { fileMenuItems: fileMenuItems, fileMenuTarget: fileMenuTarget }')(
+  (type, props, kids) => ({ type: type, props: Object.assign({ children: kids }, props) }),
+  (v) => (typeof v === 'string' ? v : ''),
+  'MenuSub')
 const labelOf = (el) => {
   const kids = el.props.children
   return typeof kids === 'string' ? kids : String(kids)

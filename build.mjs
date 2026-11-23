@@ -16,13 +16,19 @@ import path from 'node:path'
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
 /* Order is the whole of the structure: a fragment may use anything the
-   fragments above it defined, and nothing below. */
+   fragments above it defined, and nothing below.
+
+   src/shared/ 那一片是**两个产物共用的纯函数**：宿主写 .gitignore 的规则行与客户端
+   菜单 title 里说的那一行必须是同一份实现（两处各写一份，第一次改规则就会分叉），
+   而两个产物的 parts 本来就是普通路径，同一个文件各列一次即可。文件里只允许纯函数
+   —— 它同时被两边的函数体包着，任何一边的 import / React 在另一边都不存在。 */
 export const TARGETS = [
   {
     out: 'dist/host.js',
     parts: [
       'src/host/00-plugin.js',
       'src/host/10-shell.js',
+      'src/shared/fileops-rule.js',
       'src/host/11-remote.js',
       'src/host/50-graph.js',
       'src/host/60-reads.js',
@@ -44,6 +50,7 @@ export const TARGETS = [
       'src/host/79b-file-save.js',
       'src/host/79c-branchhistory.js',
       'src/host/79d-expose.js',
+      'src/host/79e-fileops.js',
       'src/host/80-rpc.js',
     ],
   },
@@ -76,6 +83,7 @@ export const TARGETS = [
       'src/client/58-branchinfo.js',
       'src/client/59-merge.js',
       'src/client/60-icons.js',
+      'src/shared/fileops-rule.js',
       'src/client/61-filemenu.js',
       'src/client/62-branchstate.js',
       'src/client/63-storedlists.js',

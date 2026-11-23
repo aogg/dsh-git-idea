@@ -943,6 +943,16 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-menu-sub-caret{display:inline-flex;flex:none;margin-left:auto;color:var(--dsw-alias-label-secondary)}
 .dsh-git-menu-fly{position:absolute;left:calc(100% - 6px);top:-4px;z-index:1;min-width:170px;padding:4px;display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);color:var(--dsw-alias-label-primary);font-size:12px}
 
+/* ── 文件行的「重命名…」浮层（80-panel.js 的 FileRenameBox）──
+   与右键菜单同一族：position:fixed + 光标坐标，只是内容是一张能敲字的小卡片。
+   position 写在 CSS 里、left/top 由 JS 递 inline（同 ContextMenu 的做法）；高度不固定，
+   名字非法时多一行红字，卡片自己长高。宽度给死 300px：这一格要能放下「src/a/very-long-
+   name.ts」这类路径提示，又不想比菜单宽太多。 */
+.dsh-git-fbox{position:fixed;z-index:60;width:300px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);color:var(--dsw-alias-label-primary);font-size:12px}
+.dsh-git-fbox-head{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-git-fbox-err{font-size:11px;line-height:15px;color:var(--dsw-alias-state-error-primary);word-break:break-word}
+.dsh-git-fbox-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+
 /* Ctrl+点击挑进多选的提交行：左缘一道强调条 —— 选中行是整行底色，多选得在选中之外
     另有可区分的记号（两者可同时在一行上）。整行底色与 .dsh-git-crow-sel 同一个：
     只有一道左缘线的时候，多选里「除了最后点的那条」都看不出来被挑中了 —— 高密度

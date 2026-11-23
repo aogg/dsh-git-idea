@@ -403,6 +403,16 @@ onRpc('git/revert-paths', function (input) { return revertPathsRun(input, '还�
 
 onRpc('git/clean-paths', function (input) { return cleanRun(input, '删除所选更改') })
 
+/* 文件行的资源管理三件（79e-fileops.js，客户端 61-filemenu.js 的菜单）：添加到忽略、
+   重命名、删除。它们不是 git 命令 —— 不经 panelMutate、不进「命令」页（77-cmdrec.js），
+   各自只把读缓存失效（invalidateRepo），客户端照旧走 ctxRun / bump 那套刷新。
+   名字用 file/ 前缀表明这条域动的是文件系统，与 git/ 那批分开。 */
+onRpc('file/ignore', function (input) { return ignorePathRun(input) })
+
+onRpc('file/rename', function (input) { return renamePathRun(input) })
+
+onRpc('file/remove', function (input) { return removePathRun(input) })
+
 /* A failed commit is the one mutation whose failure can be about this machine
    instead of about the repository: git will not author a commit until it knows
    who the author is, and no amount of retrying here changes that. Asked of git

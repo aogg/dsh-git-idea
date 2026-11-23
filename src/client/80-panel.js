@@ -235,6 +235,92 @@
         open === true ? h('div', { className: 'dsh-git-menu-fly' }, props.children) : null)
     }
 
+    /* ── 文件行的「重命名…」：贴着右键位置的一个小卡片 ──
+
+       为什么不是 window.prompt：原生框会占住整个窗口、离右键那一行很远，而且没法把
+       「主名」预先选中（改名十次有九次只想换主名，扩展名不该每次都重敲一遍）。
+
+       为什么不用 qc-overlay 那套覆盖层：重命名是行上的局部动作，盖掉整个面板（连
+       左栏的仓库树、顶上的分支都不见了）比它要解决的问题还大。所以它和右键菜单
+       一样是 position:fixed 的光标锚浮层，坐标由面板用 ctxMenuPos 那次右键记下的
+       位置换算好递进来（面板根带 transform 时换算成相对面板的坐标，同一套换法）。
+
+       开合只有一处：面板 state（props.state 非 null 就在），关掉即卸载 —— 输入框里
+       敲到一半的名字不需要在关掉后还活着。Esc / 点外面由 useOutsideDismiss 收口
+       （与右键菜单同一个工具），这里不再自己挂 keydown —— 两处各关一次会让
+       「Esc 取消」和「点外面取消」走两条不同的路。
+
+       提交失败留在框里就地显示（宿主说的是人话：名字非法、目标已存在、路径没了）：
+       读者刚敲的名字还在，改一下就能重试；把框关掉只留顶上的错误条，等于让他从头
+       再来一次。 */
+    function FileRenameBox(props) {
+      const state = props.state
+      const [value, setValue] = React.useState(state.name)
+      const [said, setSaid] = React.useState('')
+      const [sending, setSending] = React.useState(false)
+      const [box] = React.useState(function () { return { node: null } })
+      const [input] = React.useState(function () { return { node: null } })
+      /* 发送中不许点外面 / Esc 关掉：请求已经出门，框却没了，答复落地时无处可显示
+         （与推送确认框「推到一半没有取消可言」同一条纪律）。 */
+      useOutsideDismiss(sending !== true, function () { props.onClose() }, [box])
+      /* 打开即聚焦并选中「主名」：a.txt 选中 a、b.tar.gz 选中 b.tar；目录与没扩展名
+         的文件整串选中。npm 风格的点文件（.gitignore）整串选中 —— 开头的点不是
+         扩展名分隔符，按扩展名切会变成「全不选」。 */
+      React.useEffect(function () {
+        const node = input.node
+        if (node == null) return
+        if (typeof node.focus === 'function') node.focus()
+        if (typeof node.setSelectionRange !== 'function') return
+        const name = String(state.name)
+        const cut = name.lastIndexOf('.')
+        const end = state.dir === true || cut <= 0 ? name.length : cut
+        node.setSelectionRange(0, end)
+      }, [])
+      const submit = function () {
+        if (sending === true) return
+        const name = value.trim()
+        /* 客户端先拦一遍（与宿主同一份 renameNameProblem）：明显的错不用等一趟往返，
+           浮层里当场说明；「目标已存在」这种只有宿主知道的事由答复带回来。 */
+        const why = renameNameProblem(name)
+        if (why.length > 0) { setSaid(why); return }
+        if (name === String(state.name)) { setSaid('名字和现在一样，没有要改的'); return }
+        setSaid('')
+        setSending(true)
+        props.onConfirm(name).then(function () { setSending(false) }, function (failure) {
+          setSending(false)
+          setSaid(failureText(failure))
+        })
+      }
+      return h('div', {
+        className: 'dsh-git-fbox', ref: function (node) { box.node = node },
+        style: { left: String(props.x) + 'px', top: String(props.y) + 'px' },
+      },
+        h('div', { key: 'h', className: 'dsh-git-fbox-head' },
+          (state.dir === true ? '重命名目录' : '重命名文件') + ' ' + (state.bare.length > 0 ? state.bare : state.name)),
+        h('input', {
+          key: 'i', className: 'dsh-git-input', value: value, autoFocus: true,
+          placeholder: '新名字',
+          onChange: function (event) { setValue(event.target.value) },
+          onKeyDown: function (event) {
+            if (event.key !== 'Enter') return
+            if (typeof event.preventDefault === 'function') event.preventDefault()
+            submit()
+          },
+        }),
+        said.length > 0 ? h('div', { key: 'e', className: 'dsh-git-fbox-err' }, said) : null,
+        h('div', { key: 'a', className: 'dsh-git-fbox-actions' },
+          h('button', {
+            key: 'ok', type: 'button', className: 'dsh-git-btn dsh-git-primary',
+            disabled: sending === true, title: '回车确认 / Esc 取消',
+            onClick: submit,
+          }, sending === true ? '重命名中…' : '确定'),
+          h('button', {
+            key: 'no', type: 'button', className: 'dsh-git-btn',
+            disabled: sending === true, title: '关掉这个浮层，什么都不改',
+            onClick: function () { props.onClose() },
+          }, '取消')))
+    }
+
     /* ── 日志工具条的「分支范围」筛选：触发器 + 浮动下拉面板 ──
 
        之前是原生 <select>，它的下拉列表宽度跟着触发器走 —— 触发器再放宽，列表里
@@ -2439,6 +2525,12 @@
       const [ctxArm, setCtxArm] = React.useState('')
       const [ctxForce, setCtxForce] = React.useState('')
       const [ctxBusy, setCtxBusy] = React.useState(false)
+      /* ── 文件行的「重命名…」浮层（FileRenameBox）──
+         null = 关着；非 null 是 { repo, path, bare, name, dir, untracked, x, y } ——
+         右键那一行的仓库 / 相对路径 / 现在这个名字，外加菜单打开时的光标坐标（浮层
+         贴着它弹，与右键菜单同一套定位）。名字的合法性判断在浮层里（宿主再守一次），
+         这里只记住「要改哪一个」。 */
+      const [fileRename, setFileRename] = React.useState(null)
       /* ── 行号右键菜单（55-diff.js 的 gutter）的视图级状态 ──
 
          blameOn：注解开关（同一屏两段差异、左右两栏共享一个开关）；blameData 是
@@ -3169,7 +3261,11 @@
          （checkout / clean 尤其）—— 路径收窄的确认读看不见那些路径，答案必须
          是一次全树读。 */
       const REWRITES_TREE = ['git/checkout', 'git/pull', 'git/sequence', 'git/init',
-        'git/get-from-rev', 'git/revert-paths', 'git/clean-paths']
+        'git/get-from-rev', 'git/revert-paths', 'git/clean-paths',
+        /* 文件行的资源管理三件（61-filemenu.js 的第四组）：忽略会让未跟踪路径从树上
+           消失、改名会把一条路径换成另一条、删除把路径整个拿掉 —— 三种都是「屏上有
+           哪些路径」变了，路径收窄的确认读看不见变化前那些路径，答案必须是一次全树读。 */
+        'file/ignore', 'file/rename', 'file/remove']
 
       /* One path for every panel operation. A failed operation still re-reads,
          because the failures that matter — a conflicting cherry-pick, merge or
@@ -4348,6 +4444,39 @@
           bump()
           setError(failureText(failure))
         })
+      }
+
+      /* ── 文件行「重命名…」的提交 ──
+
+         与 ctxRun 只差一处：失败要把原因交回浮层（框里就地显示），而不是只上错误条
+         —— 框关掉以后读者刚敲的名字就没了，等于从头再来。所以这里 return 那条
+         promise（成功 resolve、失败 reject），刷新与提示位照旧走那一套：rpc →
+         bump()（needFull 让变更树整树重读）、成功写 okNote，失败不在这里写 error
+         （框里已经有一份，两处说同一句话是噪音）。 */
+      const fileRenameRun = function (name) {
+        if (fileRename == null) return Promise.resolve()
+        if (busy === true || ctxBusy === true) return Promise.reject(new Error('当前有操作在跑，等它结束再改名'))
+        const repoNow = text(fileRename.repo).length > 0 ? text(fileRename.repo) : appliedRepo
+        panelBox.needFull = true
+        setBusy(true)
+        setError(null)
+        setOkNote('')
+        return rpc('file/rename', Object.assign({}, base(repoNow), { path: fileRename.path, name: name }), '重命名失败')
+          .then(function (reply) {
+            setBusy(false)
+            bump()
+            const to = reply != null ? text(reply.to) : name
+            /* 旧路径那笔勾选跟着作废（新名字从没进过账；两笔一起清是让「改名之后
+               再改回来」也不会凭空带着一个旧勾）。 */
+            setCheckedAt(repoNow, [fileRename.path, to], false)
+            setFileRename(null)
+            setOkNote('已重命名为 ' + to
+              + (fileRename.untracked === true ? '' : '（已跟踪的路径改名后 git 会显示成删除 + 新的未跟踪，这是预期）'))
+          }, function (failure) {
+            setBusy(false)
+            bump()
+            throw failure
+          })
       }
 
       /* 签出本地分支：git switch <分支>。上游状态、菜单收放都不用这里管 ——
@@ -6426,18 +6555,14 @@
         popProps.style = Object.assign({}, popProps.style, { height: panelH + 'px' })
       }
 
-      /* ── 右键菜单的两份内容与它的坐标 ──
+      /* ── 光标锚浮层的坐标（右键菜单与重命名浮层共用）──
 
          坐标：position:fixed 写的是视口坐标，但面板根节点在宽度记忆过时带着
          translateX(-50%) 的 transform —— 带 transform 的祖先会成了 fixed 后代的
          包含块，那时坐标得换成「相对面板」的那一套，否则菜单错位一个面板左上角。
          量得到（getComputedStyle 在）就换，量不到（测试、无布局环境）原样用视口
-         坐标。内容：提交菜单四项的禁用条件与原四个图标键一致（!canAct 置灰），动作
-         目标是右键那一条（ctxMenu.hash，与单选此时恰好是同一个）；分支菜单按远程/
-         本地收放，删除走两段式确认（ctxArm/ctxForce，见 ctxBranchRemove）。 */
-      const ctxMenuPos = function () {
-        const x = ctxMenu.x
-        const y = ctxMenu.y
+         坐标。两个浮层共用这一支，是因为它们都得贴着同一个光标位置弹。 */
+      const viewportFixed = function (x, y) {
         const node = panelNode
         if (node == null || typeof node.getBoundingClientRect !== 'function') return { left: x, top: y }
         let shifted = false
@@ -6451,6 +6576,12 @@
         if (shifted !== true) return { left: x, top: y }
         const rect = node.getBoundingClientRect()
         return { left: x - rect.left, top: y - rect.top }
+      }
+      /* 右键菜单的坐标（内容：提交菜单四项的禁用条件与原四个图标键一致——!canAct
+         置灰，动作目标是右键那一条（ctxMenu.hash，与单选此时恰好是同一个）；分支
+         菜单按远程/本地收放，删除走两段式确认（ctxArm/ctxForce，见 ctxBranchRemove）。 */
+      const ctxMenuPos = function () {
+        return viewportFixed(ctxMenu.x, ctxMenu.y)
       }
       /* ── 提交行右键菜单的内容 ──
 
@@ -7145,6 +7276,57 @@
                 + (paths.length === 1 && first != null && first.dir === true ? '目录（git clean -fd）' : '路径（git clean -fd）'))
             })
           },
+          /* ── 文件行第四组：添加到忽略 / 重命名 / 删除 ──
+             仓库一律用 repoNow（这一行自己的仓库；单仓库视图就是生效仓库）——
+             与 ctxRun 里 `base(repo)` 的空串回落不同：空串会把动作落到会话工作区，
+             而嵌套仓库（外层壳 + 里面的仓库）正是这么落到外层去的。 */
+          onIgnore: function (scope) {
+            if (first == null || text(first.path).length === 0) return
+            const path = text(first.path)
+            /* 目录的两种凭据都要带：行上标的 dir，以及 git 折叠未跟踪目录时那条
+               尾斜杠的路径 —— 宿主按它决定规则要不要补尾斜杠（缺了它，目录规则只
+               忽略同名文件，里面的文件照样冒出来）。 */
+            const dir = first.dir === true || /[\\/]$/.test(path)
+            ctxRun('file/ignore', { path: path, scope: scope, dir: dir }, repoNow, '添加忽略失败', function (reply) {
+              /* 被忽略的路径从变更树里消失了，它在这本勾选账上的记号必须一起撤掉
+                 —— 留着的话，下次同名路径再变成未跟踪时会凭空带着一个旧勾。 */
+              setCheckedAt(repoNow, [path], false)
+              const file = reply != null ? text(reply.file) : ''
+              const rule = reply != null ? text(reply.rule) : ''
+              setOkNote(reply != null && reply.created === false
+                ? '忽略规则已经在了：' + file + ' 里已有 ' + rule + '，没有重复写'
+                : '已把 ' + rule + ' 写进 ' + file + ' —— 只影响之后新出现的未跟踪路径')
+            })
+          },
+          onRenameFile: function (one) {
+            if (one == null) return
+            const path = text(one.path)
+            if (path.length === 0) return
+            const bare = path.replace(/[\\/]+$/, '')
+            const cut = bare.lastIndexOf('/')
+            setFileRename({
+              repo: repoNow, path: path, bare: bare,
+              name: cut < 0 ? bare : bare.slice(cut + 1),
+              dir: one.dir === true || /[\\/]$/.test(path),
+              untracked: one.untracked === true,
+              /* 浮层贴着这次右键的位置弹：坐标在 openFileMenu 时记在 ctxMenu 上，
+                 此刻菜单还没被 clickPlain 关掉（还是这一帧的 ctxMenu）。 */
+              x: ctxMenu !== null && typeof ctxMenu.x === 'number' ? ctxMenu.x : 0,
+              y: ctxMenu !== null && typeof ctxMenu.y === 'number' ? ctxMenu.y : 0,
+            })
+          },
+          onRemove: function (one) {
+            if (one == null) return
+            const path = text(one.path)
+            if (path.length === 0) return
+            const dir = one.dir === true || /[\\/]$/.test(path)
+            ctxRun('file/remove', { path: path, dir: dir }, repoNow, '删除失败', function (reply) {
+              setCheckedAt(repoNow, [path], false)
+              const kind = reply != null && reply.removed === 'dir' ? '目录（连同里面的文件）' : '文件'
+              setOkNote('已删除' + kind + ' ' + path
+                + (one.untracked === true ? '' : '（它是已跟踪的路径：git 会把这次删除显示成一条待提交的删除）'))
+            })
+          },
           onGetFromRev: function (paths) {
             ctxRun('git/get-from-rev', { ref: text(ctxFileTarget.rev), paths: paths }, text(ctxFileTarget.repo),
               '从修订中获取失败', function () {
@@ -7189,6 +7371,9 @@
         onWrap: function () { saveSettings(Object.assign({}, prefs, { diffWrap: prefs.diffWrap !== true })) },
       }) : []
       const ctxPos = ctxMenu === null ? { left: 0, top: 0 } : ctxMenuPos()
+      /* 重命名浮层的位置：与右键菜单同一支换算（viewportFixed），坐标是打开菜单时
+         记下的那一次光标位置 —— 读者在菜单里点的这一项，浮层就长在菜单原来的地方。 */
+      const fileRenamePos = fileRename === null ? { left: 0, top: 0 } : viewportFixed(fileRename.x, fileRename.y)
       /* 选择层标题行里的「现在跟的是谁」：渲染期算一次，选择层开着时每帧都新鲜。 */
       const upPickNow = upstreamPick === null ? null : upstreamOfBranch(upstreamPick.name, upstreamPick.repo)
 
@@ -7351,6 +7536,17 @@
                 : ctxMenu.kind === 'fetch' ? ctxFetchItems
                   : ctxMenu.kind === 'pull' ? ctxPullItems
                     : ctxMenu.kind === 'gutter' ? ctxGutterItems : ctxCommitItems)
+          : null,
+        /* 文件行「重命名…」的浮层：与右键菜单同一族（光标锚、position:fixed、挂在
+           面板根部），坐标用 viewportFixed 换过 —— 面板根带 transform 时 fixed 的
+           包含块变成面板根，两个浮层必须按同一套换算，否则一个对一个错。 */
+        fileRename !== null
+          ? h(FileRenameBox, {
+              key: 'frename', state: fileRename,
+              x: fileRenamePos.left, y: fileRenamePos.top,
+              onClose: function () { setFileRename(null) },
+              onConfirm: fileRenameRun,
+            })
           : null)
     }
 
