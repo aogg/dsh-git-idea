@@ -20,7 +20,11 @@
  *      忽略：三条落点写对文件、写对规则、幂等第二次 created:false、无尾换行的
  *      .gitignore 不被拼到上一行；改名：文件 / 目录都行、目标已存在拒绝、坏名字拒绝；
  *      删除：文件 / 目录（递归），守卫失败的现场不变。
- *   4. 菜单（61-filemenu.js 源码级整段求值，gp59/gp86 同款）：工作区树上三件都在、
+ *   4. 远程工作区（ssh://）：判据从「本机有没有 fsp」改成「这个仓库是不是远端 × 本机
+ *      有没有 fsp」的回归钉子 —— fileOpImplOf 的四种组合，以及两条远端实现端到端
+ *      （POSIX 透传的 sh / cmd 方言主机的 Git Bash 通道）：命令文本里是**远端绝对
+ *      路径**、本机 fsp 一次都不碰，而且命令真的执行过一遍。
+ *   5. 菜单（61-filemenu.js 源码级整段求值，gp59/gp86 同款）：工作区树上三件都在、
  *      已跟踪行的忽略置灰并说 git rm --cached、历史两棵树整组不画、未跟踪目录的
  *      规则带尾斜杠、删除的两段式与「与 git clean 的分工」都写在 title 里。
  *
@@ -99,18 +103,28 @@ const hostBody = (function () {
   return null
 })()
 
-/* makeHost(withFsp)：withFsp 为 true 时把真的 node:fs/promises 当第 9 个参数递进
- * 拼接体 —— 生产里那是 pkg 前奏的 import；不递时片段里的 typeof 探测会判「没有」，
- * 于是走 POSIX 命令那条路（动态桥那半的形状）。两条都要能跑，这是本套件的重点之一。 */
-async function makeHost(withFsp) {
+/* host 拼接体：GP_SRC 指到哪就读哪；手动跑时现拼一份（dist/host.js 是上一轮的产物）。 */
+function bodyTextOf() {
+  return hostBody !== null ? hostBody : fs.readFileSync(ROOT + 'dist/host.js', 'utf8')
+}
+
+/* makeHost(fspValue, shellExtra)：fspValue 为 true 时把真的 node:fs/promises 当第 9 个
+ * 参数递进拼接体 —— 生产里那是 pkg 前奏的 import；不递时片段里的 typeof 探测会判
+ * 「没有」，于是本地也走 POSIX 命令那条路（动态桥那半的形状）。两条都要能跑，这是本
+ * 套件的重点之一。也可以直接递一个**替身**（远程那几组用它记录「本机 fsp 有没有被碰
+ * 过」—— 缺陷的形状正是远程路径去动了它）。shellExtra 叠在 shell 服务上，给假远端
+ * 的 run 或 router 用。 */
+async function makeHost(fspValue, shellExtra) {
   let body = hostBody
   if (body === null) {
     const built = await import(ROOT + 'build.mjs')
     body = built.render(built.TARGETS.find(function (t) { return t.out === 'dist/host.js' }))
   }
+  const fspArg = fspValue === true ? fsp : (fspValue === false || fspValue == null ? undefined : fspValue)
   const handlers = new Map()
+  const shellService = Object.assign({ resolve: (r) => r, run: realRun }, shellExtra || {})
   const ctx = {
-    get: (n) => (n === 'shell' ? { resolve: (r) => r, run: realRun } : undefined),
+    get: (n) => (n === 'shell' ? shellService : undefined),
     effect(cb) { const d = cb(); return typeof d === 'function' ? d : () => {} },
   }
   const harness = { handle(n, f) { handlers.set(n, f); return () => {} } }
@@ -118,7 +132,7 @@ async function makeHost(withFsp) {
   factory(ctx, harness, console,
     (s) => Buffer.from(s, 'binary').toString('base64'),
     (s) => Buffer.from(s, 'base64').toString('binary'), TextEncoder, TextDecoder,
-    withFsp === true ? fsp : undefined).apply(ctx)
+    fspArg).apply(ctx)
   return (n) => handlers.get(n)
 }
 
@@ -186,9 +200,9 @@ ok('名字校验：空 / 带斜杠 / 带反斜杠 / . / .. / 首尾空白 全部
 console.log('')
 console.log('=== guardRepoPath：归一化与四道拒绝 ===')
 const guardSource = (function () {
-  const body = hostBody !== null ? hostBody : fs.readFileSync(ROOT + 'dist/host.js', 'utf8')
+  const body = bodyTextOf()
   const start = body.indexOf('function guardRepoPath')
-  const end = body.indexOf('/* ── 本地实现：fs/promises')
+  const end = body.indexOf('/* ── 用哪条实现')
   if (start < 0 || end < 0) throw new Error('host 拼接体里找不到 guardRepoPath（片段顺序变了？）')
   return body.slice(start, end)
 })()
@@ -377,7 +391,281 @@ ok('重复斜杠与 . 归一后改名成功，落点就是 src/norm/two.txt',
   normRename.ok === true && normRename.from === 'src/norm/one.txt' && normRename.to === 'src/norm/two.txt'
   && fs.existsSync(path.join(REPO_LOCAL, 'src/norm/two.txt')))
 
-/* ═══ 4. 菜单：工作区树上的三件 ═══ */
+/* ═══ 4. 远程工作区（ssh://）：决策函数 + 两条远端实现 ═══
+
+   本套件的缺陷钉子。判据从前只有一个「本机有没有 fsp」—— 真包那半
+   （src/pkg/host-pre.js）永远有，于是 ssh:// 工作区会拿**远端机器上的绝对路径**去动
+   本机文件系统（ignore 在本机静默建出一串 /home/user/repo/... 再往里写，rename /
+   remove 把远端好好的文件答成「已经不在了」）。现在判据是「这个仓库是不是远端 ×
+   本机有没有 fsp」，两层都钉：
+     · 纯函数 fileOpImplOf 的四种组合；
+     · 端到端：给 body 递**真的** fsp（外面套一层调用记录），repo 传 ssh://...，断言
+       走的是远端命令而不是 fs —— 命令文本还真的在执行层跑一遍（POSIX 透传那条交给
+       sh；cmd 方言那条走假 engine 的 Git Bash 通道真起 bash -s），所以「这些脚本能
+       不能直接跑」是被执行证明的，不是看形状猜的。 */
+
+console.log('')
+console.log('=== fileOpImplOf：远程即便本机有 fsp 也走命令 ===')
+const implSource = (function () {
+  const body = bodyTextOf()
+  const start = body.indexOf('function fileOpImplOf')
+  const end = body.indexOf('async function fileOpReadText')
+  if (start < 0 || end < 0 || end < start) throw new Error('host 拼接体里找不到 fileOpImplOf（片段顺序变了？）')
+  return body.slice(start, end)
+})()
+const I = new Function(implSource + '\nreturn { fileOpImplOf: fileOpImplOf }')()
+ok('决策：远程 + 本机有 fsp → shell（回归钉子：远程即便本机有 fsp 也走命令）',
+  I.fileOpImplOf({ alias: 'somehost', remotePath: '/home/user/repo' }, true) === 'shell')
+ok('决策：远程 + 本机没有 fsp → shell',
+  I.fileOpImplOf({ alias: 'win', remotePath: '/D:/code/repo' }, false) === 'shell')
+ok('决策：本地 + 本机有 fsp → local', I.fileOpImplOf(undefined, true) === 'local')
+ok('决策：本地 + 本机没有 fsp（桥版）→ shell', I.fileOpImplOf(undefined, false) === 'shell')
+ok('决策：本地（null 与 undefined 同义）+ 有 fsp → local', I.fileOpImplOf(null, true) === 'local')
+
+/* ── 假远端（POSIX 透传）：ssh 插件不在场时 invoke 走 shell 层，workdir 是 ssh://
+   原样，远端绝对路径就在命令文本里 —— 假 shell 层扮演 ssh 插件把 ssh://<alias>/…
+   与命令里的远端根都映射到本机那棵「远端树」，脚本原文一字不改交给 sh。 */
+
+const FSP_CALLS = []
+const FSP_SPY = {
+  readFile: function () { FSP_CALLS.push('readFile'); return fsp.readFile.apply(fsp, arguments) },
+  mkdir: function () { FSP_CALLS.push('mkdir'); return fsp.mkdir.apply(fsp, arguments) },
+  appendFile: function () { FSP_CALLS.push('appendFile'); return fsp.appendFile.apply(fsp, arguments) },
+  lstat: function () { FSP_CALLS.push('lstat'); return fsp.lstat.apply(fsp, arguments) },
+  rename: function () { FSP_CALLS.push('rename'); return fsp.rename.apply(fsp, arguments) },
+  rm: function () { FSP_CALLS.push('rm'); return fsp.rm.apply(fsp, arguments) },
+  unlink: function () { FSP_CALLS.push('unlink'); return fsp.unlink.apply(fsp, arguments) },
+}
+
+const REMOTE_POSIX = '/home/user/repo'
+const SSH_POSIX = 'ssh://somehost' + REMOTE_POSIX
+const MIRROR_POSIX = await makeRepo('/tmp/gp94-remote-posix')
+
+function makeRemoteShell(remoteRoot, mirrorRoot) {
+  const calls = []
+  const run = function (spec) {
+    calls.push({ command: spec.command, workdir: spec.workdir })
+    /* ssh://<alias>/… 的 workdir 与命令里的远端绝对路径都映射回本机那棵远端树；
+       workdir 缺失的是配置探针（与工作区无关），照旧在本机跑。 */
+    const workdir = spec.workdir
+    const cwd = typeof workdir === 'string' && workdir.indexOf('ssh://') === 0 ? mirrorRoot : workdir
+    const localCommand = spec.command.split(remoteRoot).join(mirrorRoot)
+    return new Promise((res) => {
+      const c = spawn('sh', ['-c', localCommand], { cwd: cwd, env: ENV })
+      let o = '', e = ''
+      c.stdout.on('data', (b) => { o += b })
+      c.stderr.on('data', (b) => { e += b })
+      c.on('error', (er) => res({ exitCode: null, stdout: { text: o }, stderr: { text: String(er.message) } }))
+      c.on('close', (x) => res({ exitCode: x, stdout: { text: o }, stderr: { text: e } }))
+    })
+  }
+  return { shell: { resolve: (r) => r, run: run }, calls: calls }
+}
+
+console.log('')
+console.log('=== 端到端：ssh://somehost/home/user/repo（本机有 fsp，也必须一律走远端命令）===')
+const remotePosix = makeRemoteShell(REMOTE_POSIX, MIRROR_POSIX)
+const H_REMOTE_POSIX = await makeHost(FSP_SPY, remotePosix.shell)
+const rpCall = async (method, payload) => await H_REMOTE_POSIX(method)(Object.assign({ sessionId: 's94', repo: SSH_POSIX }, payload))
+const cmdAll = () => remotePosix.calls.map((c) => c.command)
+const cmdFind = (needle) => cmdAll().filter((c) => c.indexOf(needle) >= 0)
+
+fs.rmSync(path.join(MIRROR_POSIX, '.gitignore'), { force: true })
+fs.rmSync(path.join(MIRROR_POSIX, 'src/a/.gitignore'), { force: true })
+fs.rmSync(path.join(MIRROR_POSIX, '.git/info/exclude'), { force: true })
+
+const rpRoot = await rpCall('file/ignore', { path: 'src/a/b.txt', scope: 'root', dir: false })
+ok('远程 ignore（根）：ok + 落点是远端绝对路径 /home/user/repo/.gitignore + created:true',
+  rpRoot.ok === true && rpRoot.fileAbsolute === REMOTE_POSIX + '/.gitignore' && rpRoot.created === true)
+ok('远程 ignore（根）：远端 .gitignore 真被写上了（命令在假远端执行过）',
+  fs.readFileSync(path.join(MIRROR_POSIX, '.gitignore'), 'utf8') === '/src/a/b.txt\n')
+ok('远程 ignore（根）：命令是「if -f 读探针」+「mkdir -p 后 printf 追加」，路径全是远端绝对路径',
+  cmdFind("if [ -f '" + REMOTE_POSIX + "/.gitignore' ]").length === 1
+  && cmdFind("mkdir -p -- '" + REMOTE_POSIX + "' && printf %s '/src/a/b.txt\n' >> '" + REMOTE_POSIX + "/.gitignore'").length === 1)
+
+const rpCurrent = await rpCall('file/ignore', { path: 'src/a/b.txt', scope: 'current', dir: false })
+ok('远程 ignore（当前目录）：规则 /b.txt、文件 /home/user/repo/src/a/.gitignore',
+  rpCurrent.ok === true && rpCurrent.rule === '/b.txt'
+  && rpCurrent.fileAbsolute === REMOTE_POSIX + '/src/a/.gitignore')
+ok('远程 ignore（当前目录）：mkdir -p 建的是 <远端>/src/a，printf 追加到那里的 .gitignore',
+  cmdFind("mkdir -p -- '" + REMOTE_POSIX + "/src/a' && printf %s '/b.txt\n' >> '" + REMOTE_POSIX + "/src/a/.gitignore'").length === 1
+  && fs.readFileSync(path.join(MIRROR_POSIX, 'src/a/.gitignore'), 'utf8') === '/b.txt\n')
+
+const rpExclude = await rpCall('file/ignore', { path: 'src/a/b.txt', scope: 'exclude', dir: false })
+ok('远程 ignore（exclude）：先问 git rev-parse --git-path info/exclude（参数逐个 shq 过）',
+  rpExclude.ok === true && cmdFind("'--git-path' 'info/exclude'").length === 1)
+ok('远程 ignore（exclude）：落点按远端仓库根拼成 /home/user/repo/.git/info/exclude 并写进去',
+  rpExclude.fileAbsolute === REMOTE_POSIX + '/.git/info/exclude'
+  && fs.readFileSync(path.join(MIRROR_POSIX, '.git/info/exclude'), 'utf8').indexOf('/src/a/b.txt') >= 0)
+
+writeFile(path.join(MIRROR_POSIX, 'r1.txt'), 'one\n')
+const rpRename = await rpCall('file/rename', { path: 'r1.txt', name: 'r2.txt' })
+ok('远程 rename：两条远端探针（if -d / if -e）+ 改名走 mv --',
+  rpRename.ok === true
+  && cmdFind("mv -- '" + REMOTE_POSIX + "/r1.txt' '" + REMOTE_POSIX + "/r2.txt'").length === 1
+  && cmdFind("if [ -d '" + REMOTE_POSIX + "/r1.txt' ]").length === 1)
+ok('远程 rename：假远端上真的换了名字', fs.existsSync(path.join(MIRROR_POSIX, 'r2.txt'))
+  && fs.existsSync(path.join(MIRROR_POSIX, 'r1.txt')) === false)
+
+writeFile(path.join(MIRROR_POSIX, 'gone.txt'), 'bye\n')
+const rpRemove = await rpCall('file/remove', { path: 'gone.txt' })
+ok('远程 remove：删除走 rm -rf -- <远端绝对路径>',
+  rpRemove.ok === true && cmdFind("rm -rf -- '" + REMOTE_POSIX + "/gone.txt'").length === 1)
+ok('远程 remove：假远端上真的没了', fs.existsSync(path.join(MIRROR_POSIX, 'gone.txt')) === false)
+
+ok('远程：本机 fsp 一次都没被调用（fs/promises 不是「用哪条实现」的判据）',
+  FSP_CALLS.length === 0)
+ok('远程：本机没有被凭空建出 /home/user/repo 那一串目录（缺陷的现场）',
+  fs.existsSync(REMOTE_POSIX) === false)
+/* 这条仓库的每条文件动作命令都拿 ssh:// 那个仓库当 workdir（invoke 按它选 transport）——
+   配置探针（${DSH_HOME} 一问、读配置文件）没有 workdir，不在这条口径里。 */
+const fileOpCalls = remotePosix.calls.filter((c) => c.command.indexOf(REMOTE_POSIX) >= 0
+  || c.command.indexOf("'--git-path' 'info/exclude'") >= 0)
+ok('远程：文件动作的每条命令都带 ssh:// 那个仓库做 workdir，命令文本里没有 ssh:// 原样',
+  fileOpCalls.length >= 10
+  && fileOpCalls.every((c) => c.workdir === SSH_POSIX)
+  && cmdAll().join('\n@@\n').indexOf('ssh://') < 0)
+
+console.log('')
+console.log('=== 远端命令原文（ignore 三个 scope / rename / remove）===')
+const firstOf = (needle) => (cmdFind(needle)[0] || '（没有找到）')
+console.log('    · ignore root 读探针：' + firstOf("if [ -f '" + REMOTE_POSIX + "/.gitignore' ]"))
+console.log('    · ignore root 追加：' + firstOf("mkdir -p -- '" + REMOTE_POSIX + "' && printf %s '/src/a/b.txt"))
+console.log('    · ignore current 追加：' + firstOf("mkdir -p -- '" + REMOTE_POSIX + "/src/a'"))
+console.log('    · ignore exclude 问 git：' + firstOf("'--git-path' 'info/exclude'"))
+console.log('    · ignore exclude 追加：' + firstOf("mkdir -p -- '" + REMOTE_POSIX + "/.git/info'"))
+console.log('    · rename：' + firstOf("mv -- '" + REMOTE_POSIX))
+console.log('    · remove：' + firstOf("rm -rf -- '" + REMOTE_POSIX))
+
+/* ── 假远端（cmd 方言主机）：ssh://win/D:/code/repo。ssh 插件在场面板就按
+ * transport 选：测得 cmd → Git Bash 通道（`cd /d "<win路径>" && "<bash>" -s`，
+ * POSIX 脚本原文从 stdin 喂进 bash）。通道语义照 gp84 的做法是真的 —— 假 engine
+ * 起真 bash -s，把 D:/… 映射进本机那棵假远端树（MSYS 的盘符路径层）。 */
+
+console.log('')
+console.log('=== 端到端：ssh://win/D:/code/repo（cmd 方言主机 → Git Bash 通道）===')
+const ROUTER_KEY = Symbol.for('dsh-ssh-workspace.shell-installed')
+const WIN_TREE = '/tmp/gp94-remote-win'
+const SSH_WIN = 'ssh://win/D:/code/repo'
+const WIN_MIRROR = WIN_TREE + '/D:/code/repo'
+const GOOD_BASH = 'D:\\soft\\Git\\bin\\bash.exe'
+
+function mapWin94(winPath) {
+  const match = /^([A-Za-z]):\\(.*)$/.exec(String(winPath))
+  if (match === null) return String(winPath)
+  return WIN_TREE + '/' + match[1] + ':/' + match[2].split('\\').join('/')
+}
+
+function realBash94(cwd, script, cb) {
+  const translated = script.replace(/([A-Za-z]):\//g, WIN_TREE + '/$1:/')
+  const c = spawn('bash', ['-s'], { cwd: cwd, env: ENV })
+  let o = '', e = ''
+  c.stdout.on('data', (b) => { o += b })
+  c.stderr.on('data', (b) => { e += b })
+  c.on('error', (er) => cb({ out: o, err: String(er.message), code: 127 }))
+  c.on('close', (x) => cb({ out: o, err: e, code: x }))
+  c.stdin.end(translated)
+}
+
+function makeWinEngine() {
+  const calls = { channels: [], probes: [], wraps: [] }
+  const engine = {
+    calls: calls,
+    remoteDialect: function () { return 'cmd' },
+    openChannel: function (alias, command) {
+      calls.channels.push(command)
+      const listeners = {}
+      const fire = function (ev, arg) { const list = listeners[ev] || []; for (let i = 0; i < list.length; i += 1) list[i](arg) }
+      const settle = function (result) {
+        setTimeout(function () {
+          fire('data', Buffer.from(result.out, 'utf8'))
+          fire('stderr:data', Buffer.from(result.err, 'utf8'))
+          fire('exit', result.code)
+          fire('close')
+        }, 5)
+      }
+      let run
+      if (command === 'where git') {
+        run = function (data, cb) { cb({ out: 'D:\\soft\\Git\\bin\\git.exe\n', err: '', code: 0 }) }
+      } else if (command === 'where bash') {
+        run = function (data, cb) { cb({ out: '', err: '', code: 1 }) }
+      } else if (/^"[^"]+" --version$/.test(command) === true) {
+        const exe = command.slice(1, command.length - ' --version'.length - 1)
+        run = function (data, cb) {
+          calls.probes.push(exe)
+          if (exe === GOOD_BASH) cb({ out: 'GNU bash, version 5.3.15(1)-release (x86_64-pc-cygwin)\n', err: '', code: 0 })
+          else cb({ out: '', err: 'no such file', code: 1 })
+        }
+      } else if (command.indexOf('cd /d "') === 0) {
+        const match = /^cd \/d "([^"]+)" && "([^"]+)" -s$/.exec(command)
+        run = function (data, cb) {
+          if (match === null) { cb({ out: '', err: 'unparseable wrap: ' + command, code: 1 }); return }
+          calls.wraps.push({ cwd: match[1], bash: match[2], script: data })
+          const mapped = mapWin94(match[1])
+          if (!fs.existsSync(mapped)) { cb({ out: '', err: 'fake remote dir missing: ' + mapped, code: 1 }); return }
+          realBash94(mapped, data, cb)
+        }
+      } else {
+        run = function (data, cb) { cb({ out: '', err: 'unexpected command: ' + command, code: 1 }) }
+      }
+      const channel = {
+        on: function (ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); return channel },
+        stderr: { on: function (ev, cb) { (listeners['stderr:' + ev] = listeners['stderr:' + ev] || []).push(cb) } },
+        signal: function () {},
+        close: function () {},
+        end: function (data) { run(Buffer.from(data).toString('utf8'), settle) },
+      }
+      return Promise.resolve({ channel: channel, record: {}, release: function () {} })
+    },
+  }
+  return { engine: engine, calls: calls }
+}
+
+fs.rmSync(WIN_TREE, { recursive: true, force: true })
+writeFile(path.join(WIN_MIRROR, 'w.txt'), 'w\n')
+writeFile(path.join(WIN_MIRROR, 'gone.txt'), 'bye\n')
+writeFile(path.join(WIN_MIRROR, 'src/a/b.txt'), 'x\n')
+
+const winEngine = makeWinEngine()
+const H_REMOTE_WIN = await makeHost(FSP_SPY, { [ROUTER_KEY]: { engine: winEngine.engine } })
+const wpCall = async (method, payload) => await H_REMOTE_WIN(method)(Object.assign({ sessionId: 's94', repo: SSH_WIN }, payload))
+
+const wpRoot = await wpCall('file/ignore', { path: 'src/a/b.txt', scope: 'root', dir: false })
+ok('cmd 方言 ignore（根）：答复的落点是 D:/code/repo/.gitignore（ssh://win/D: 的前导斜杠已摘）',
+  wpRoot.ok === true && wpRoot.fileAbsolute === 'D:/code/repo/.gitignore')
+ok('cmd 方言 ignore（根）：远端 .gitignore 真的写上了（脚本在真 bash 里跑通）',
+  fs.readFileSync(path.join(WIN_MIRROR, '.gitignore'), 'utf8') === '/src/a/b.txt\n')
+const wpRename = await wpCall('file/rename', { path: 'w.txt', name: 'w2.txt' })
+const wpRemove = await wpCall('file/remove', { path: 'gone.txt' })
+ok('cmd 方言 rename / remove 都在远端成功（探针与动作都过通道）',
+  wpRename.ok === true && wpRemove.ok === true
+  && fs.existsSync(path.join(WIN_MIRROR, 'w2.txt')) && fs.existsSync(path.join(WIN_MIRROR, 'gone.txt')) === false)
+
+const winWraps = winEngine.calls.wraps
+const winScripts = winWraps.map((w) => w.script)
+const winScriptFind = (needle) => winScripts.filter((s) => s.indexOf(needle) >= 0)
+ok('cmd 方言：通道命令是 cd /d "<远端 Windows 路径>" && "<bash>" -s',
+  winWraps.length >= 3 && winWraps.every((w) => w.cwd === 'D:\\code\\repo' && w.bash === GOOD_BASH))
+ok('cmd 方言：喂进 bash -s 的脚本里路径是 D:/code/repo/…（没有 ssh:// 原样、没有 /D:/code）',
+  winScripts.length > 0
+  && winScripts.every((s) => s.indexOf('ssh://') < 0 && s.indexOf('/D:/code') < 0)
+  && winScripts.some((s) => s.indexOf('D:/code/repo/.gitignore') >= 0))
+ok('cmd 方言：mkdir -p、printf 追加、mv --、rm -rf -- 都在 POSIX 脚本里',
+  winScriptFind("mkdir -p -- 'D:/code/repo' && printf %s '/src/a/b.txt\n' >> 'D:/code/repo/.gitignore'").length === 1
+  && winScriptFind("mv -- 'D:/code/repo/w.txt' 'D:/code/repo/w2.txt'").length === 1
+  && winScriptFind("rm -rf -- 'D:/code/repo/gone.txt'").length === 1)
+ok('cmd 方言：本机 fsp 同样一次没碰，本机也没有被建出 /D:/code 那一串',
+  FSP_CALLS.length === 0 && fs.existsSync('/D:/code') === false)
+
+console.log('')
+console.log('=== cmd 方言远端命令原文（通道脚本）===')
+const winFirst = (needle) => (winScriptFind(needle)[0] || '（没有找到）')
+console.log('    · 通道命令：cd /d "D:\\code\\repo" && "' + GOOD_BASH + '" -s')
+console.log('    · ignore root 追加：' + winFirst("mkdir -p -- 'D:/code/repo'"))
+console.log('    · rename：' + winFirst("mv -- 'D:/code/repo"))
+console.log('    · remove：' + winFirst("rm -rf -- 'D:/code/repo"))
+
+/* ═══ 5. 菜单：工作区树上的三件 ═══ */
 
 console.log('')
 console.log('=== fileMenuItems：添加到忽略 / 重命名 / 删除 ===')

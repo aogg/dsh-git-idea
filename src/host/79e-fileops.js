@@ -7,16 +7,22 @@
  * 读缓存失效（invalidateRepo），否则变更树读的还是旧账，被删/被忽略的路径会赖在
  * 屏上直到下一次别的原因触发重读。
  *
- * 两条实现路径，按「这个仓库在不在本机」分（11-remote.js 的 remotePartsOf 判）：
+ * 两条实现路径，由两件事**一起**判（fileOpImplOf）：这个仓库在不在本机
+ * （11-remote.js 的 remotePartsOf，判的是 repo 原始字符串 root.remote），以及本机
+ * 有没有 node 的 fs/promises。两条缺一不可 —— 只判后者是不够的：真包那半
+ * （src/pkg/host-pre.js）在文件头 import 了 `fsp`，「本机有 fsp」在真包里永远成立，
+ * 拿它当「用本机 fs」的唯一判据时，ssh:// 远程工作区会被拿**远端机器上的绝对路径**
+ * 去动本机的文件系统（ignore 会静默在本机建出一串 /home/user/repo/... 目录再往里写，
+ * rename / remove 会把远端好好的文件答成「已经不在了」）。
  *
- *   · 本地：node 的 fs/promises。真包那半（src/pkg/host-pre.js）在文件头 import 了
- *     `fsp`，片段直接用。动态桥那半（dist/host.js）的拼接体里没有这个 import ——
- *     用 typeof 探一下（对未声明的标识符只有 typeof 不抛错），探不到就退回下面那条
- *     POSIX 命令的路，而不是让一条 RPC 在桥版里直接 ReferenceError。
- *   · 远程工作区（ssh://）：只能靠远端 shell 动手，走 invoke() 跑 POSIX 命令
+ *   · 本地 + 有 fsp：node 的 fs/promises。真包那半在文件头 import 了 `fsp`，片段直接用。
+ *   · 远程工作区（ssh://）：一律靠远端 shell 动手，走 invoke() 跑 POSIX 命令
  *     （mv -- / rm -rf -- / mkdir -p / printf >>）。invoke 会按 workdir 选 transport
  *     （POSIX 透传 / Windows 主机的 Git Bash 通道，11-remote.js），所以命令文本一律
  *     写 POSIX 方言 —— cmd 方言的主机也是先起它自己的 bash 再读这段脚本。
+ *   · 本地 + 没有 fsp：动态桥那半（dist/host.js）的拼接体里没有这个 import ——
+ *     用 typeof 探一下（对未声明的标识符只有 typeof 不抛错），探不到就退回 POSIX
+ *     命令那条路，而不是让一条 RPC 在桥版里直接 ReferenceError。
  *
  * 三个 RPC 都在动磁盘之前把守卫走完（guardRepoPath），任何一条不过都返回结构化失败
  * （ok:false + 中文 stderr，面板的 failureText 读的就是它），磁盘一个字节不动。 */
@@ -140,12 +146,30 @@ function guardRepoPath(rawPath) {
   return { ok: true, rel: out.join('/') }
 }
 
-/* ── 本地实现：fs/promises；没有它（桥版）就退回 POSIX 命令 ──
+/* ── 用哪条实现：远程? / 本地有没有 fs/promises? ──
 
-   两个实现的分界只有一个：本机有没有 node 的 fs/promises。远程工作区永远是命令那条
-   路（远端没有本进程的 fs）。所以这里只判 fsp，别的什么都不判。 */
-function fileOpFsp() {
-  return typeof fsp === 'undefined' ? null : fsp
+   两个问题一起判，返回 'local'（动本进程的 fs/promises）或 'shell'（invoke 跑远端
+   POSIX 命令）。判据是两个，一个都不能少：
+
+     · remote 是 root.remote —— remotePartsOf(repo 原始字符串) 的结论，undefined 表
+       示本地。**必须看 repo 原始字符串**：root.absolute 在远程时是那台远端机器上的
+       绝对路径（/home/user/repo），拿去问「在不在本机」永远答「像本机路径」，把缺陷
+       又请回来。
+     · hasFsp 是「拼接体里有没有 node 的 fs/promises」。真包那半有（host-pre.js 的
+       import），动态桥那半没有。
+
+   三种组合：本地 + 有 fsp → local；远程（有没有 fsp 都一样）→ shell；本地 + 没有
+   fsp（桥版）→ shell。只有第一种动本机 fs，这是本函数存在的全部意义。 */
+function fileOpImplOf(remote, hasFsp) {
+  if (remote !== undefined && remote !== null) return 'shell'
+  return hasFsp === true ? 'local' : 'shell'
+}
+
+/* 本进程的拼接体里有没有 node 的 fs/promises：真包那半有（文件头 import），动态桥
+   那半没有 —— 对未声明的标识符只有 typeof 不抛错，所以这一探在两种构建里都安全。
+   它只回答「本机有没有这个能力」，用不用它由 fileOpImplOf 与远程那条判据一起决定。 */
+function fileOpHasFsp() {
+  return typeof fsp !== 'undefined'
 }
 
 function fileOpDetail(error) {
@@ -158,11 +182,12 @@ function fileOpFail(error, stderr) {
 
 /* 读一个文本文件（忽略文件都很小，整份读进来算「已经在了没有」）。返回
    {ok, exists, text}：不存在不算失败 —— 那就是「要新建」。
+   impl 是 fileOpImplOf 的结论：'local' 走 fsp，'shell' 走远端 POSIX 命令。
    远程那条用 if -f 先问存在性，避免把「文件不存在」误判成读失败；Marker 走两行
    而不是靠 stdout 长度 —— 空文件（存在但零字节）和不存在必须分得开。 */
-async function fileOpReadText(absolute, args) {
-  const local = fileOpFsp()
-  if (local !== null) {
+async function fileOpReadText(impl, absolute, args) {
+  if (impl === 'local') {
+    const local = fsp
     try {
       const text = await local.readFile(absolute, 'utf8')
       return { ok: true, exists: true, text: text }
@@ -186,9 +211,9 @@ async function fileOpReadText(absolute, args) {
 /* 追加写（appendText 由 ignoreAppendText 算好，已经带好了该补的换行）。
    父目录不存在就建 —— 「在某个目录里添加忽略」遇到一个还没有 .gitignore 的目录是
    常态。远程那条一次进程里做完两步（mkdir && printf >>），不来回跑两趟。 */
-async function fileOpAppendText(absolute, appendText, args) {
-  const local = fileOpFsp()
-  if (local !== null) {
+async function fileOpAppendText(impl, absolute, appendText, args) {
+  if (impl === 'local') {
+    const local = fsp
     const dir = fileOpDirOf(absolute)
     try {
       if (dir.length > 0) await local.mkdir(dir, { recursive: true })
@@ -211,9 +236,9 @@ async function fileOpAppendText(absolute, appendText, args) {
 
 /* 路径探针：{ok, exists, kind: 'file'|'dir'}。删除要按类型选 unlink / 递归 rm，
    改名要知道动的是文件还是目录（答复里说「已重命名为…」时用得上）。 */
-async function fileOpProbe(absolute, args) {
-  const local = fileOpFsp()
-  if (local !== null) {
+async function fileOpProbe(impl, absolute, args) {
+  if (impl === 'local') {
+    const local = fsp
     try {
       const stats = await local.lstat(absolute)
       return { ok: true, exists: true, kind: stats.isDirectory() === true ? 'dir' : 'file' }
@@ -235,9 +260,9 @@ async function fileOpProbe(absolute, args) {
   return { ok: true, exists: false, kind: '' }
 }
 
-async function fileOpRename(fromAbsolute, toAbsolute, args) {
-  const local = fileOpFsp()
-  if (local !== null) {
+async function fileOpRename(impl, fromAbsolute, toAbsolute, args) {
+  if (impl === 'local') {
+    const local = fsp
     try {
       await local.rename(fromAbsolute, toAbsolute)
       return { ok: true }
@@ -254,9 +279,9 @@ async function fileOpRename(fromAbsolute, toAbsolute, args) {
   return { ok: true }
 }
 
-async function fileOpRemove(absolute, kind, args) {
-  const local = fileOpFsp()
-  if (local !== null) {
+async function fileOpRemove(impl, absolute, kind, args) {
+  if (impl === 'local') {
+    const local = fsp
     try {
       if (kind === 'dir') await local.rm(absolute, { recursive: true, force: false })
       else await local.unlink(absolute)
@@ -299,6 +324,9 @@ async function ignorePathRun(input) {
   const root = fileOpRootOf(input)
   if (root.ok !== true) return root
   const args = argsFor(input)
+  /* 用哪条实现：这个仓库在不在本机（root.remote）× 本机有没有 fsp —— 定一次，
+     下面几个实现函数照它分派，不再各自去探 fsp。 */
+  const impl = fileOpImplOf(root.remote, fileOpHasFsp())
   /* 目录的两种凭据：行上标了 dir: true，或路径本身以 / 结尾（git 把未跟踪目录折叠成
      一条带尾斜杠的记录）。两者都要认，否则目录会写成不带尾斜杠的规则 ——
      那样只忽略同名文件，里面的文件照样冒出来。 */
@@ -330,7 +358,7 @@ async function ignorePathRun(input) {
     absolute = fileOpJoin(root.absolute, fileRel)
   }
 
-  const existing = await fileOpReadText(absolute, args)
+  const existing = await fileOpReadText(impl, absolute, args)
   if (existing.ok !== true) return existing
   const appendText = ignoreAppendText(existing.text, rule)
   /* created 说的是「这条规则是这次新写进去的」：同一行已经在文件里（去首尾空白比较）
@@ -344,7 +372,7 @@ async function ignorePathRun(input) {
     fileCreated: existing.exists !== true,
   }
   if (appendText.length === 0) return reply
-  const wrote = await fileOpAppendText(absolute, appendText, args)
+  const wrote = await fileOpAppendText(impl, absolute, appendText, args)
   if (wrote.ok !== true) return wrote
   /* 被忽略的未跟踪路径会从变更树里消失，缓存里那份 status 立刻过期。 */
   invalidateRepo(root.repo)
@@ -376,23 +404,25 @@ async function renamePathRun(input) {
   const root = fileOpRootOf(input)
   if (root.ok !== true) return root
   const args = argsFor(input)
+  /* 同 file/ignore：这个仓库在不在本机 × 本机有没有 fsp，定一次往下传。 */
+  const impl = fileOpImplOf(root.remote, fileOpHasFsp())
   const dir = ignoreDirOf(guard.rel)
   const toRel = dir.length > 0 ? dir + '/' + name : name
   if (toRel === guard.rel) return fileOpFail('same-name', '新名字和现在一样，没有要改的东西')
   const fromAbsolute = fileOpJoin(root.absolute, guard.rel)
   const toAbsolute = fileOpJoin(root.absolute, toRel)
 
-  const source = await fileOpProbe(fromAbsolute, args)
+  const source = await fileOpProbe(impl, fromAbsolute, args)
   if (source.ok !== true) return source
   if (source.exists !== true) {
     return fileOpFail('missing', guard.rel + ' 已经不在了（可能刚被别的操作动过）—— 没有做任何改动')
   }
-  const target = await fileOpProbe(toAbsolute, args)
+  const target = await fileOpProbe(impl, toAbsolute, args)
   if (target.ok !== true) return target
   if (target.exists === true) {
     return fileOpFail('target-exists', toRel + ' 已经存在 —— 这一项只改名、不覆盖，没有做任何改动')
   }
-  const moved = await fileOpRename(fromAbsolute, toAbsolute, args)
+  const moved = await fileOpRename(impl, fromAbsolute, toAbsolute, args)
   if (moved.ok !== true) return moved
   invalidateRepo(root.repo)
   return {
@@ -413,13 +443,15 @@ async function removePathRun(input) {
   const root = fileOpRootOf(input)
   if (root.ok !== true) return root
   const args = argsFor(input)
+  /* 同 file/ignore：这个仓库在不在本机 × 本机有没有 fsp，定一次往下传。 */
+  const impl = fileOpImplOf(root.remote, fileOpHasFsp())
   const absolute = fileOpJoin(root.absolute, guard.rel)
-  const probe = await fileOpProbe(absolute, args)
+  const probe = await fileOpProbe(impl, absolute, args)
   if (probe.ok !== true) return probe
   if (probe.exists !== true) {
     return fileOpFail('missing', guard.rel + ' 已经不在了（可能刚被别的操作删掉）—— 没有做任何改动')
   }
-  const removed = await fileOpRemove(absolute, probe.kind, args)
+  const removed = await fileOpRemove(impl, absolute, probe.kind, args)
   if (removed.ok !== true) return removed
   invalidateRepo(root.repo)
   return { ok: true, repo: root.repo, path: guard.rel, removed: probe.kind, absolute: absolute }
