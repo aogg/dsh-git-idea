@@ -77,39 +77,54 @@
 
     /* A patch as rows. Everything git prints is one of: a `diff --git`/`index`/
        `---`/`+++` header, a `@@` hunk heading, a context line, an added line, a
-       removed line, or a "\ No newline at end of file" note. */
+       removed line, or a "\ No newline at end of file" note.
+
+       ── 两个坐标（按行暂存用）──
+
+       每一条落在 hunk 里的行都带上 (hunk, line)：hunk 是 `@@` 的出现顺序（从 0
+       起），line 是 hunk 内的行序号（含上下文行与说明行，`@@` 行自己不算、也不让
+       计数前进）。宿主（68-detail.js 的 splitPatchHunks）用**同一条**规则给同一个
+       补丁编号 —— 两边差一位，按行暂存就会把改动打到别的行上。hunk 之前的文件头
+       记 -1（不可选）。 */
     function diffRows(patch) {
       const lines = text(patch).split('\n')
       const out = []
       let oldNo = 0
       let nextNo = 0
+      let hunk = -1
+      let lineNo = 0
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i]
         if (i === lines.length - 1 && line.length === 0) break
         const head = line.charAt(0)
         if (head === '@') {
           const at = hunkHeader(line)
-          if (at !== null) { oldNo = at.old; nextNo = at.next }
-          out.push({ kind: 'hunk', text: line })
+          if (at !== null) { oldNo = at.old; nextNo = at.next; hunk += 1; lineNo = 0 }
+          out.push({ kind: 'hunk', text: line, hunk: hunk })
           continue
         }
         if (head === '+' && line.indexOf('+++') !== 0) {
-          out.push({ kind: 'add', sign: '+', old: '', next: String(nextNo), text: line.slice(1) })
+          out.push({ kind: 'add', sign: '+', old: '', next: String(nextNo), text: line.slice(1), hunk: hunk, line: lineNo })
           nextNo += 1
+          lineNo += 1
           continue
         }
         if (head === '-' && line.indexOf('---') !== 0) {
-          out.push({ kind: 'del', sign: '-', old: String(oldNo), next: '', text: line.slice(1) })
+          out.push({ kind: 'del', sign: '-', old: String(oldNo), next: '', text: line.slice(1), hunk: hunk, line: lineNo })
           oldNo += 1
+          lineNo += 1
           continue
         }
         if (head === ' ') {
-          out.push({ kind: 'ctx', sign: ' ', old: String(oldNo), next: String(nextNo), text: line.slice(1) })
+          out.push({ kind: 'ctx', sign: ' ', old: String(oldNo), next: String(nextNo), text: line.slice(1), hunk: hunk, line: lineNo })
           oldNo += 1
           nextNo += 1
+          lineNo += 1
           continue
         }
-        out.push({ kind: head === '\\' ? 'note' : 'meta', sign: '', old: '', next: '', text: line })
+        out.push({ kind: head === '\\' ? 'note' : 'meta', sign: '', old: '', next: '', text: line, hunk: hunk, line: lineNo })
+        /* 说明行也算 hunk 里的一行（宿主同样把它数进去），只有 hunk 之前的不算。 */
+        if (hunk >= 0) lineNo += 1
       }
       return out
     }
@@ -212,11 +227,11 @@
           const shown = crText(row.text, showCr)
           out.push({
             kind: 'ctx', cls: ' dsh-git-dl-ctx',
-            left: { no: row.old, sign: ' ', text: shown, miss: null },
-            right: { no: row.next, sign: ' ', text: shown, miss: null },
+            left: { no: row.old, sign: ' ', text: shown, miss: null, hunk: row.hunk, line: row.line },
+            right: { no: row.next, sign: ' ', text: shown, miss: null, hunk: row.hunk, line: row.line },
           })
         } else {
-          out.push({ kind: row.kind, full: true, text: row.text })
+          out.push({ kind: row.kind, full: true, text: row.text, hunk: row.hunk })
         }
         i += 1
       }
@@ -237,18 +252,66 @@
       return {
         /* 配对行同时是一删一加：行类把两个都挂上（底色在半列上，行类只管身份）。 */
         kind: 'pair', cls: ' dsh-git-dl-del dsh-git-dl-add',
-        left: { no: del.old, sign: '-', text: leftText, miss: words === null ? null : words.left },
-        right: { no: add.next, sign: '+', text: rightText, miss: words === null ? null : words.right },
+        left: { no: del.old, sign: '-', text: leftText, miss: words === null ? null : words.left, hunk: del.hunk, line: del.line },
+        right: { no: add.next, sign: '+', text: rightText, miss: words === null ? null : words.right, hunk: add.hunk, line: add.line },
       }
     }
 
     /* 多出的那半：有内容的一侧整行底色，另一侧留空（没有行号、没有记号）。 */
     function halfRow(kind, row, showCr) {
-      const cell = { no: kind === 'del' ? row.old : row.next, sign: row.sign, text: crText(row.text, showCr), miss: null }
-      const empty = { no: '', sign: '', text: '', miss: null }
+      const cell = {
+        no: kind === 'del' ? row.old : row.next, sign: row.sign,
+        text: crText(row.text, showCr), miss: null, hunk: row.hunk, line: row.line,
+      }
+      const empty = { no: '', sign: '', text: '', miss: null, hunk: row.hunk, line: row.line }
       return kind === 'del'
         ? { kind: 'del', cls: ' dsh-git-dl-del', left: cell, right: empty }
         : { kind: 'add', cls: ' dsh-git-dl-add', left: empty, right: cell }
+    }
+
+    /* ── 文件级的 meta 行 ──
+
+       `diff --git`、`index …`、`--- a/…`、`+++ b/…`、模式/改名/相似度这几类行只描述
+       「这一段是哪个文件的什么改动」，本身不是内容。单文件差异的头部已经写了路径，但
+       那里它们还算补丁的一部分（读者可能想看 index 行）；聚合页（55b-diffall.js）的
+       组头已经把路径、状态、增删数全给了，这一组再画五行 meta 就是纯噪音 —— 窄宽下
+       一个组一共六行、五行是它。所以聚合页用 props.hideFileMeta 把这几类行整行跳过，
+       单文件差异一个字节不动。
+
+       「Binary files … differ」故意**不在**这张名单里：它不是描述，是那段差异的全部
+       内容（二进制文件除了这一句没有别的可看）。 */
+    const FILE_META_PREFIX = [
+      'diff --git ', 'index ', '--- ', '+++ ', 'new file mode ', 'deleted file mode ',
+      'old mode ', 'new mode ', 'similarity index ', 'dissimilarity index ',
+      'rename from ', 'rename to ', 'copy from ', 'copy to ',
+    ]
+
+    function fileMetaRow(row) {
+      if (row == null || row.kind !== 'meta') return false
+      for (let i = 0; i < FILE_META_PREFIX.length; i += 1) {
+        if (row.text.indexOf(FILE_META_PREFIX[i]) === 0) return true
+      }
+      return false
+    }
+
+    /* ── 一「处改动」的坐标（按行暂存的选择单位）──
+
+       配对行是同一次改动的一删一加：两只框会变成两次点击才可以选中一处改动，所以
+       一处改动只有一只框，坐标是两半的 (hunk, 行)。单独的一删或一加各算一处。
+       上下文行、说明行没有框（它们不是改动）。 */
+    function rowPick(row) {
+      if (row.kind === 'pair') {
+        return { h: row.left.hunk, lines: [row.left.line, row.right.line] }
+      }
+      if (row.kind === 'del') return { h: row.left.hunk, lines: [row.left.line] }
+      if (row.kind === 'add') return { h: row.right.hunk, lines: [row.right.line] }
+      return null
+    }
+
+    /* 选择的账键：坐标本身拼进去 —— 同一个 hunk 里的两处改动各有各的键，换补丁时
+       旧键自然对不上（选择本身在 DiffView 里按 shape/sig 清空）。 */
+    function pickId(one) {
+      return String(one.h) + ':' + one.lines.join('-')
     }
 
     /* 一格的底色归属跟着记号走：+ 绿、- 红、空格上下文、空串是留空的半列。 */
@@ -381,8 +444,34 @@
       const showCr = props.showCr === true
       const collapse = props.collapse === true
       const wrap = props.wrap === true
+      /* 行选择模式（props.pick）：只画框、只报点击，选中集合与补丁重建都在
+         DiffView 那边 —— 两个分节各自一份选择，串味从这一层起就不可能。 */
+      const pick = props.pick === true
+      const picked = props.picked != null ? props.picked : {}
       const view = { showCr: showCr, ws: props.ws === true, no: props.no !== false, guides: props.guides === true }
-      const paired = useMemo(function () { return pairRows(diffRows(props.patch), showCr) }, [props.patch, showCr])
+      /* hideFileMeta：聚合页用（见 FILE_META_PREFIX 那段注释）。过滤在配对之前做，
+         行模型与行号都不受影响 —— 那几行本来就不带编号。 */
+      const hideFileMeta = props.hideFileMeta === true
+      const paired = useMemo(function () {
+        const rows = pairRows(diffRows(props.patch), showCr)
+        if (hideFileMeta !== true) return rows
+        const out = []
+        for (let i = 0; i < rows.length; i += 1) if (fileMetaRow(rows[i]) !== true) out.push(rows[i])
+        return out
+      }, [props.patch, showCr, hideFileMeta])
+      /* 每个 hunk 里可选的那几处改动，按出现顺序收好：hunk 头的框要一次选中/取消
+         整段，它得知道这一段里有哪些东西可选（点击时把整张清单递给 DiffView）。 */
+      const unitsByHunk = useMemo(function () {
+        const map = {}
+        if (pick !== true) return map
+        for (let i = 0; i < paired.length; i += 1) {
+          const one = rowPick(paired[i])
+          if (one === null) continue
+          if (map[one.h] === undefined) map[one.h] = []
+          map[one.h].push({ id: pickId(one), h: one.h, lines: one.lines })
+        }
+        return map
+      }, [paired, pick])
       const [expandedRuns, setExpandedRuns] = React.useState({})
       /* 换补丁或全局收放时，逐段展开的记录作废 —— 与 IDEA 的「收起」同一条语义。 */
       React.useEffect(function () { setExpandedRuns({}) }, [props.patch, collapse])
@@ -453,15 +542,42 @@
               }, row.open === true ? '⌃ 收起未更改的 ' + String(row.count) + ' 行' : '⋯ 展开未更改的 ' + String(row.count) + ' 行')))
             continue
           }
-          /* hunk / meta / note：一格横跨两列整行。 */
+          /* hunk / meta / note：一格横跨两列整行。行选择模式下 hunk 头多一只框：
+             一段一次选中/取消，长补丁里不用逐行点。 */
+          const hunkUnits = pick === true && row.kind === 'hunk' && row.hunk !== undefined && unitsByHunk[row.hunk] !== undefined
+            ? unitsByHunk[row.hunk] : null
+          let hunkBox = null
+          if (hunkUnits !== null && hunkUnits.length > 0) {
+            let chosen = 0
+            for (let k = 0; k < hunkUnits.length; k += 1) if (picked[hunkUnits[k].id] !== undefined) chosen += 1
+            const state = chosen === 0 ? 'none' : (chosen === hunkUnits.length ? 'all' : 'some')
+            hunkBox = stageBox('hp' + i, state,
+              state === 'all'
+                ? '取消选中这一段（' + String(hunkUnits.length) + ' 处改动）'
+                : '选中这一段（' + String(hunkUnits.length) + ' 处改动）',
+              function () { props.onPickHunk(row.hunk, hunkUnits, state !== 'all') })
+          }
           shown.push(h('div', { key: 'r' + i, className: 'dsh-git-dline dsh-git-dl-' + row.kind },
-            h('div', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' }, row.text)))
+            h('div', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' },
+              hunkBox === null ? null : h('span', { key: 'pk', className: 'dsh-git-dpick' }, hunkBox),
+              row.text)))
           continue
+        }
+        /* 行首的框：一处改动一只框（配对行的两半算一处）。上下文行占一个空槽，
+           文字起点因此在两种行之间对齐。 */
+        const one = pick === true ? rowPick(row) : null
+        let rowBox = null
+        if (one !== null) {
+          const on = picked[pickId(one)] !== undefined
+          rowBox = stageBox('pp' + i, on ? 'all' : 'none',
+            on ? '取消选中这一处改动' : '选中这一处改动（' + String(one.lines.length) + ' 行）',
+            function () { props.onPick(one.h, one.lines, on !== true, pickId(one)) })
         }
         shown.push(h('div', { key: 'r' + i, className: 'dsh-git-dline' + row.cls },
           /* 左半：记号、正文、行号（行号贴分隔线内侧 —— 与右半行号并排，见顶部
              注释）。行号与记号格都挂行号菜单：隐藏行号后右键记号还在。 */
           h('div', { key: 'o', className: 'dsh-git-dhalf dsh-git-dhalf-old' + halfMark(row.left) },
+            pick === true ? h('span', { key: 'pk', className: 'dsh-git-dpick' }, rowBox) : null,
             h('span', { key: 'sg', className: 'dsh-git-dsign', onContextMenu: props.onGutterMenu }, row.left.sign),
             h('span', { key: 'tx', className: 'dsh-git-dtext' }, cellChildren(row.left, view, 'l' + i)),
             view.no === true
@@ -523,6 +639,8 @@
           id: row.req.key, patch: reply.text, showCr: props.showCr,
           ws: props.ws, no: props.no, guides: props.guides, wrap: props.wrap,
           blame: props.blame, collapse: props.collapse, onGutterMenu: props.onGutterMenu,
+          pick: props.pick === true, picked: props.picked, onPick: props.onPick, onPickHunk: props.onPickHunk,
+          hideFileMeta: props.hideFileMeta === true,
         })
       }
       return h('div', { key: 'sec-' + row.req.key, className: 'dsh-git-diffsec-wrap' },
@@ -534,6 +652,26 @@
                 : null)
           : null,
         body)
+    }
+
+    /* 一份补丁（几个分节合起来）的指纹：行选择账靠它判断「还是不是同一份补丁」。
+       FNV-1a 逐字符滚一遍，只用来判等，不承载任何语义；一次读算一次，与渲染次数
+       无关（结果存进 state，不是每趟渲染重算）。 */
+    function patchStampOf(rows) {
+      const parts = []
+      for (let i = 0; i < rows.length; i += 1) {
+        const one = rows[i]
+        const reply = one != null ? one.reply : null
+        if (reply == null || reply.ok !== true) { parts.push(text(one != null ? one.req.key : '') + '=-'); continue }
+        const source = text(reply.text)
+        let hash = 2166136261
+        for (let j = 0; j < source.length; j += 1) {
+          hash ^= source.charCodeAt(j)
+          hash = (hash * 16777619) >>> 0
+        }
+        parts.push(text(one.req.key) + '=' + String(hash) + ':' + String(reply.added) + ':' + String(reply.removed))
+      }
+      return parts.join('|')
     }
 
     function diffCounts(reply) {
@@ -819,7 +957,12 @@
           }))
         }
         Promise.all(jobs).then(function (answered) {
-          if (alive) setRows(answered)
+          if (alive !== true) return
+          setRows(answered)
+          /* 这一份补丁的指纹：行选择账的坐标只对「这一份」成立，读数换了就要清账。
+             用正文的指纹而不是 sig：面板重读（⟳ 落地后再加一次 diffAt）常常读回
+             同一份补丁，那时把读者刚勾好的行清掉没有道理 —— 坐标没变，旧账是对的。 */
+          setPickStamp(patchStampOf(answered))
         })
         return function () { alive = false }
         /* `sig` is the row's own state as the last workspace read reported it:
@@ -827,6 +970,22 @@
            behind this view has to follow that. An edit nobody told the panel
            about does not move it — that is what the refresh button is for. */
       }, [shape, props.repo, props.sessionId, props.sig])
+
+      /* ── 按行暂存的选择账 ──
+
+         账按分节各记一份（两个分节各自一个按钮，同一屏两段差异时不会串味），键是
+         分节键（staged / worktree），值是「处改动」的表：pickId → {h, lines}。
+         坐标属于某一份具体的补丁：换文件（shape）、补丁正文真的变了（pickStamp）、
+         或者屏幕上的补丁从普通那份换成大上下文那份（pickView，见下面），都要清空
+         —— 旧坐标在新补丁里可能指向另一处 ± 行，宁可让读者重选，也不拿旧账去打
+         新补丁。只按 sig 清是不行的：整树重读常常读回同一个补丁，那一下会把读者
+         刚勾的行抹掉。 */
+      const [picks, setPicks] = React.useState({})
+      const [applyingLines, setApplyingLines] = React.useState(false)
+      const [pickStamp, setPickStamp] = React.useState('')
+      /* 按行暂存失败时的那一句：错误条是面板级的（下一次操作开始时清），补丁区这
+         一条跟着这一屏走 —— 读者盯着行的时候，原话就在手边（文档要求两处都有）。 */
+      const [pickProblem, setPickProblem] = React.useState('')
 
       const loaded = rows !== null ? rows : []
       /* 大上下文读数就手时，各分节的补丁换用它（同一批请求、同一形状）—— 收放与
@@ -839,6 +998,15 @@
         if (bigRow == null || bigRow.reply == null || bigRow.reply.ok !== true) return one
         return bigRow
       })
+      /* 「现在屏上是哪一份补丁」的第二个维度：普通 -U3 那份，还是大上下文那份。
+         大上下文一落地，hunk 的边界与编号都变了（-U3 的若干段被并成一段），同一串
+         (hunk, 行) 在新补丁里可能正好是另一处 ± 行 —— 发单时 pickContext 递的是
+           100000，宿主只校验「这个坐标是不是 ± 行」，于是会把读者没勾的那处改动
+         暂存 / 撤出。换补丁就清账（两者内容碰巧一样时坐标也一样，但这里宁可多清）。 */
+      const pickView = bigReady !== true
+        ? 'small'
+        : 'big|' + sectionRows.map(function (one, i) { return sectionRows[i] === loaded[i] ? 's' : 'b' }).join('')
+      React.useEffect(function () { setPicks({}); setPickProblem('') }, [shape, pickStamp, pickView])
       let added = 0
       let removed = 0
       let truncated = false
@@ -860,7 +1028,11 @@
         ? h('button', {
             key: 'stage', type: 'button', className: 'dsh-git-btn',
             disabled: props.busy === true,
-            title: target.staged === true ? '从索引里撤下这个文件' : '把这个文件的改动放进索引',
+            /* 未跟踪文件没有按行这一档（见上面 pickHead 的注释）：话在这儿说清楚，
+              而不是画一只点了必败的「按行暂存」。 */
+            title: target.untracked === true
+              ? '新文件只能整体暂存：git 的 diff 里没有它的按行片段'
+              : (target.staged === true ? '从索引里撤下这个文件' : '把这个文件的改动放进索引'),
             onClick: function () { props.onStage(target.staged !== true) },
           }, target.staged === true ? '取消暂存' : '暂存')
         : null
@@ -868,6 +1040,180 @@
       /* 「查看文件」跟着「暂存」走文字按钮那一排，⟳/☰ 之前 —— 三道守卫任何一道
          不过就是 null，头部比过去短一块，别的地方一字不动。 */
       const viewFile = viewFileButton(target, props.sessionId, props.repoRoot)
+
+      /* ── 按行暂存：入口、选择与发单 ──
+
+         只在变更页点开的单文件差异里出现（kind === 'file'），未跟踪文件不出现 ——
+         git 的 diff 里没有新文件那一段（`--no-index` 那一读是另一条路），按行挑
+         无从谈起；头部「暂存」按钮的 title 在那种情况下补一句「新文件只能整体暂存」。
+
+         模式开关记在 settings（diffLinePick）：它是「怎么看这个补丁」的偏好，与
+         回车符、空格可视化同一层；一次翻转让后面每个文件都按这个模式打开，不用
+         逐文件再点一次。
+
+         选择账在 DiffView（PatchBody 只画框、只报点击）：一处改动的坐标是 (hunk,
+         行) —— 与宿主重读补丁时的编号同一套。发单时按 hunk 归并、行号去重排序，
+         宿主拿到的是「哪一段的哪几行」。 */
+      /* 不能按行的形状各自说一句（不是把框一灰了事）。差异视图本来就到不了冲突
+         文件（它们走三方合并界面），客户端手里能可靠认出的只有二进制这一种：没有
+         行可挑。整文件新增/删除、重命名、差异大到读不全这几种的拒绝在宿主那一侧做
+         —— 它们要靠补丁头部或宿主自己那一读判断，客户端拿不到同一份证据；差异被
+         展示上限截断时框照旧画得出来，选中的坐标在宿主完整重读的那份里仍然成立，
+         只有宿主自己也读不全（8MB 以上）才在发单那一刻拒掉、把原因带回来。 */
+      let pickBlocked = ''
+      if (target.kind === 'file' && target.untracked !== true && binary === true) {
+        pickBlocked = '二进制文件没有行可挑：只能整文件暂存'
+      }
+      const pickable = target.kind === 'file' && target.untracked !== true
+        && typeof props.onLineStageApplied === 'function' && pickBlocked.length === 0
+      const linePick = pickable === true && settings.diffLinePick === true
+      const picksOf = function (key) {
+        return picks[key] !== undefined ? picks[key] : {}
+      }
+      const setPicksOf = function (key, next) {
+        setPicks(function (previous) {
+          const copy = Object.assign({}, previous)
+          copy[key] = next
+          return copy
+        })
+      }
+      const makePick = function (key) {
+        return function (h, lines, on, id) {
+          const next = Object.assign({}, picksOf(key))
+          if (on === true) next[id] = { h: h, lines: lines }
+          else delete next[id]
+          setPicksOf(key, next)
+        }
+      }
+      const makePickHunk = function (key) {
+        return function (h, units, on) {
+          const next = Object.assign({}, picksOf(key))
+          for (let i = 0; i < units.length; i += 1) {
+            if (on === true) next[units[i].id] = { h: units[i].h, lines: units[i].lines }
+            else delete next[units[i].id]
+          }
+          setPicksOf(key, next)
+        }
+      }
+      /* 显示的是哪一份补丁，发单时就用同一个 context 让宿主重读 —— hunk 编号跟着
+         context 走，送错一个数就定位不到同一段。大上下文读没就手的分节用 -U3。 */
+      const pickContext = function (index) {
+        const usedBig = bigReady === true && loaded[index] !== undefined && sectionRows[index] !== loaded[index]
+        return usedBig === true ? foldContext : 3
+      }
+      const applyPicked = function (key, context) {
+        if (applyingLines === true || props.busy === true) return
+        const chosen = picksOf(key)
+        const ids = Object.keys(chosen)
+        if (ids.length === 0) return
+        const byHunk = {}
+        for (let i = 0; i < ids.length; i += 1) {
+          const one = chosen[ids[i]]
+          if (byHunk[one.h] === undefined) byHunk[one.h] = {}
+          for (let j = 0; j < one.lines.length; j += 1) byHunk[one.h][one.lines[j]] = true
+        }
+        const hunkKeys = Object.keys(byHunk)
+        hunkKeys.sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10) })
+        const hunks = []
+        for (let i = 0; i < hunkKeys.length; i += 1) {
+          const at = parseInt(hunkKeys[i], 10)
+          const lineKeys = Object.keys(byHunk[at])
+          lineKeys.sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10) })
+          const lines = []
+          for (let j = 0; j < lineKeys.length; j += 1) lines.push(parseInt(lineKeys[j], 10))
+          hunks.push({ h: at, lines: lines })
+        }
+        const mode = key === 'staged' ? 'staged' : 'worktree'
+        const payload = { sessionId: props.sessionId, mode: mode, path: target.path, hunks: hunks, context: context }
+        if (props.repo.length > 0) payload.repo = props.repo
+        if (text(target.from).length > 0) payload.from = target.from
+        setApplyingLines(true)
+        setPickProblem('')
+        /* 走 rpc 而不是 callHost：失败那句要走既有的 commandDetail 口径 ——
+           「这台机器上没有 git」「文件沙箱不允许写这个仓库」这两条与仓库无关的原因
+           必须说清，而不是把 bash 的 "command not found" 原样甩给读者；其余失败
+           才原样转述 git 自己的话。 */
+        rpc('git/stage-lines', payload, '按行暂存没有做成').then(function (reply) {
+          setApplyingLines(false)
+          /* empty = 选中的都不构成改动（全在上下文里）：git 一个字节没动，说清楚，
+             别让一条「已暂存 0 处」的提示骗人。 */
+          if (reply != null && reply.empty === true) {
+            const emptySaid = '选中的行没有构成任何改动（都是上下文行），索引一个字节没动'
+            setPickProblem(emptySaid)
+            props.onLineStageFailed(emptySaid)
+            return
+          }
+          setPicks({})
+          props.onLineStageApplied(reply, mode, ids.length, hunks.length)
+        }, function (failure) {
+          setApplyingLines(false)
+          const said = failureText(failure)
+          setPickProblem(said)
+          props.onLineStageFailed(said)
+        })
+      }
+      const pickHead = []
+      let pickTotal = 0
+      for (let i = 0; i < requests.length; i += 1) {
+        const key = requests[i].key
+        const chosen = picksOf(key)
+        let count = 0
+        const ids = Object.keys(chosen)
+        for (let j = 0; j < ids.length; j += 1) count += 1
+        if (key === 'staged' || key === 'worktree') pickTotal += count
+      }
+      if (pickBlocked.length > 0) {
+        /* 一句自己的话，不是一只点了必败的框（长句靠省略号收尾，全文在 title 里）。 */
+        pickHead.push(h('span', { key: 'pickwhy', className: 'dsh-git-diffwhy', title: pickBlocked }, pickBlocked))
+      }
+      if (pickable === true) {
+        /* 开关只回答「进不进行选择模式」，文案因此是中性的「按行」：文件同时有已暂存
+           与未暂存两段时，两个方向都能用，写成「按行暂存 / 按行取消暂存」会骗人（另一
+           段的方向被藏掉）。方向由两段各自的「暂存所选 / 取消暂存所选」按钮回答，
+           悬停里把两个方向都说清。 */
+        const pickTitle = linePick === true
+          ? '退出行选择模式（已选的行不会因此被暂存，只是把框收起来）'
+          : '进入行选择模式：未暂存那一段勾的是「放进索引」，已暂存那一段勾的是「从索引撤回」'
+        const pickToggle = h('span', {
+          key: 'linepick', className: 'dsh-git-diffpick',
+          title: pickTitle,
+          onClick: function () { saveSettings(Object.assign({}, settings, { diffLinePick: linePick !== true })) },
+        },
+          stageBox('linepickbox', linePick === true ? 'all' : 'none', pickTitle,
+            function () { saveSettings(Object.assign({}, settings, { diffLinePick: linePick !== true })) }),
+          '按行')
+        if (linePick !== true) {
+          pickHead.push(pickToggle)
+        } else {
+          /* ── 行选择这一簇 ──
+             开关、计数、两个方向按钮收进同一个容器：簇内紧凑（gap 4px）、簇外一条
+             1px 分隔线把它和文件级的「暂存 / 取消暂存」分开 —— 不然「取消暂存所选」
+             与文件级「取消暂存」并排，读者分不清哪个对哪一层。窄宽时这一簇是**一个**
+             flex 项，会整体换到第二行，路径不会被它挤掉（头部 flex-wrap 见 46-css）。 */
+          const cluster = [pickToggle]
+          cluster.push(h('span', { key: 'picked', className: 'dsh-git-diffpickcount', title: '这一屏两段差异里已经勾上的行数（配对行按一处改动算）' },
+            '已选 ' + String(pickTotal) + ' 行'))
+          for (let i = 0; i < requests.length; i += 1) {
+            const key = requests[i].key
+            if (key !== 'staged' && key !== 'worktree') continue
+            const count = Object.keys(picksOf(key)).length
+            const stagedOne = key === 'staged'
+            const context = pickContext(i)
+            cluster.push(h('button', {
+              key: 'apply-' + key, type: 'button', className: 'dsh-git-btn',
+              disabled: count === 0 || applyingLines === true || props.busy === true,
+              title: count === 0
+                ? '先勾上面要处理的改动（行首的框，或整段的框）'
+                : (stagedOne
+                  ? '把勾上的 ' + String(count) + ' 处改动从索引里撤出（工作区的文件不变）'
+                  : '把勾上的 ' + String(count) + ' 处改动放进索引'),
+              onClick: function () { applyPicked(key, context) },
+            }, stagedOne ? '取消暂存所选' : '暂存所选'))
+          }
+          pickHead.push(h('span', { key: 'pickbar', className: 'dsh-git-diffpickbar' }, cluster))
+        }
+      }
+
 
       /* ── 头部的勾选框：变更列表那一只，跟到差异视图里来 ──
 
@@ -905,6 +1251,10 @@
         rows === null
           ? h('span', { key: 'c', className: 'dsh-git-diffcount' }, '读取中…')
           : h('span', { key: 'c', className: 'dsh-git-diffcount' }, diffCounts({ added: added, removed: removed })),
+        /* 按行暂存的开关、已选计数与「暂存所选 / 取消暂存所选」按钮：都只在行选择
+           模式打开后出现，模式关着时头部与从前一字不差（gp42 的头部排序断言守着
+           后面的「暂存」「查看文件」「⟳」那一段）。 */
+        pickHead,
         staged,
         viewFile,
         diffIconButton('again', '⟳', '重新读取这个文件的差异', props.onRefresh),
@@ -943,11 +1293,17 @@
         const labeled = rows.length > 1
         const sections = []
         for (let i = 0; i < rows.length; i += 1) {
+          const reqKey = rows[i].req.key
           sections.push(h(DiffSection, {
             key: 's' + i, row: sectionRows[i], labeled: labeled, showCr: showCr,
             ws: settings.diffShowWs === true, no: settings.diffShowNo !== false,
             guides: settings.diffIndentGuides === true, wrap: settings.diffWrap === true,
             blame: props.blame, collapse: props.fragOpen !== true, onGutterMenu: props.onGutterMenu,
+            /* 行选择模式按分节各开一个账：PatchBody 只在这时画框。 */
+            pick: linePick === true,
+            picked: picksOf(reqKey),
+            onPick: makePick(reqKey),
+            onPickHunk: makePickHunk(reqKey),
           }))
         }
         body = h('div', { key: 'body', className: 'dsh-git-diffbody' }, sections)
@@ -956,6 +1312,9 @@
       return h('div', { className: 'dsh-git-diffview' },
         head,
         warn.length > 0 ? h('div', { key: 'warn', className: 'dsh-git-diffwarn' }, warn.join(' · ')) : null,
+        pickProblem.length > 0 && linePick === true
+          ? h('div', { key: 'pickerr', className: 'dsh-git-diffwarn' }, pickProblem)
+          : null,
         /* 补丁区拿剩余宽度（flex:1），右列固定 240px 贴在右边；右列收起时这一层
            只剩补丁，布局回到原来的样子。 */
         h('div', { key: 'split', className: 'dsh-git-diffsplit' },

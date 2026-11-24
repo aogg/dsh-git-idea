@@ -38,6 +38,16 @@
       diffShowNo: true,
       diffIndentGuides: false,
       diffWrap: false,
+      /* 差异视图的「按行暂存」模式（55-diff.js）：勾上后每一处改动、每一段前面都
+         出现一只框，选中的行单独进/出索引。与回车符同一层同一个理由 —— 这是
+         「怎么读、怎么处理这个补丁」的偏好，记在这个浏览器里；一次翻转让后面打开
+         的文件也按这个模式来，不用逐文件再点一次。默认关（整文件暂存是常态，框
+         只在要挑行的时候才有价值）。 */
+      diffLinePick: false,
+      /* 全部差异页的「上下文行」勾选（55b-diffall.js）：默认不勾 = 按 -U0 只显示
+         差异行。与上面几个同一个层、同一个理由（怎么读补丁是这个浏览器的偏好），
+         勾过一次之后后面进来都按这个读法。 */
+      diffAllContext: false,
     }
     let gitSettings = Object.assign({}, SETTINGS_DEFAULTS)
     let settingsLoaded = false
@@ -56,6 +66,8 @@
       out.diffShowNo = raw.diffShowNo !== false
       out.diffIndentGuides = raw.diffIndentGuides === true
       out.diffWrap = raw.diffWrap === true
+      out.diffLinePick = raw.diffLinePick === true
+      out.diffAllContext = raw.diffAllContext === true
       return out
     }
 

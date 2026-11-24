@@ -78,6 +78,7 @@ export const TARGETS = [
       'src/client/53-merge3.js',
       'src/client/54-changes.js',
       'src/client/55-diff.js',
+      'src/client/55b-diffall.js',
       'src/client/56-setup.js',
       'src/client/57-cmdlog.js',
       'src/client/58-branchinfo.js',

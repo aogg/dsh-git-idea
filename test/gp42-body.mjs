@@ -784,17 +784,21 @@ ok('默认是树视图（src/ 带条数的那一行在）',
 const topBar = byClass(tree, 'dsh-git-top')[0]
 const topKids = topBar === undefined ? [] : topBar.props.children
 const topLast = topKids.length === 0 ? undefined : topKids[topKids.length - 1]
+/* 「全部差异」从视图胶囊里搬出来之后，头部最右端是包着「胶囊 + 那一枚独立按钮」的
+   容器（dsh-git-viewbar）：这一条原本钉的就是「视图开关住在头部最右端」，现在把
+   最右端这一格连同它里面的胶囊一起钉（放宽的是外层那一层，不是位置本身）。 */
 ok('视图开关住在面板头部（最右端），不再自己占一行',
   byClass(tree, 'dsh-git-cbar').length === 0
   && topBar !== undefined && textOf(topBar).indexOf('扁平') >= 0
-  && topLast !== undefined && String(topLast.props.className).indexOf('dsh-git-cviews') >= 0
+  && topLast !== undefined && String(topLast.props.className).indexOf('dsh-git-viewbar') >= 0
+  && byClass(topLast, 'dsh-git-cviews').length === 1
   && byClass(tree, 'dsh-git-clist').length === 1
   && textOf(byClass(tree, 'dsh-git-clist')[0]).indexOf('扁平') < 0)
 /* 布局是 CSS 的事，量不到（这一套没有真的排版引擎）：钉住那两条规则本身 ——
-   一行把开关推到最右端，另一行让目录压暗、和名字隔开 8px。 */
+   一行把这一组推到最右端，另一行让目录压暗、和名字隔开 8px。 */
 const panelCss = fs.readFileSync(process.env.GP_SRC || new URL('../client.js', import.meta.url).pathname, 'utf8')
 ok('样式把开关推到头部那一行的最右端（margin-left:auto）',
-  /\.dsh-git-cviews\{[^}]*margin-left:auto/.test(panelCss))
+  /\.dsh-git-viewbar\{[^}]*margin-left:auto/.test(panelCss))
 ok('扁平的目录格是压暗的小字、和名字隔开（.dsh-git-tpath 的二级色 + margin-left）',
   /\.dsh-git-tpath\{[^}]*color:var\(--dsw-alias-label-secondary\)/.test(panelCss)
   && /\.dsh-git-tpath\{[^}]*margin-left:8px/.test(panelCss))

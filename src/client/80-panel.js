@@ -2636,6 +2636,17 @@
          end in this one view, which is why it lives here and not in either. */
       const [diffTarget, setDiffTarget] = React.useState(null)
       const [diffAt, setDiffAt] = React.useState(0)
+      /* ── 一页看全部差异（55b-diffall.js 的 DiffAllView）──
+
+         与 diffTarget 同一个「占满正文的下钻」形状：变更页头部那枚「全部差异」把它
+         立起来，左上角箭头放下去。diffTarget 非空时画的是单文件差异 —— 从这一页的
+         组头点进一个文件就是那个顺序，所以两者的优先级是 diffTarget 先；从差异返回
+         时把 diffTarget 清掉，这一页还在（读者回到组列表，而不是被弹回变更树）。 */
+      const [allDiffOpen, setAllDiffOpen] = React.useState(false)
+      /* 全部差异页自己的临时状态（哪些组折着、滚到哪了）：钻进单文件差异时那一页会
+         卸载，状态放组件里会随卸载丢掉 —— 放进面板的这个盒里，返回时原样回来。不做
+         浏览器持久化：一次速览的临时姿势，记住了下次进来反倒像「少了几个文件」。 */
+      const [allDiffBox] = React.useState(function () { return { folded: {}, scrollTop: 0 } })
       /* ── blame 注解的读（git/blame，只读不进「命令」页）──
 
          开关开着、且当前 diff 目标还没有它自己的读数时发一次；key 对不上（换文件、
@@ -2953,6 +2964,8 @@
         setOkNote('')
         setUntrackedOpen({})
         setUntrackedFiles({})
+        /* 生效仓库一换，「这一批改动」就是另一批了：全部差异页没有理由留着。 */
+        setAllDiffOpen(false)
       }
 
       /* 生效仓库的后端账落地（10-state.js 的 adoptHostRepo 发的 applied 信号）：
@@ -6015,11 +6028,30 @@
           onClick: function () { saveSettings(Object.assign({}, prefs, { changesView: id })) },
         }, name)
       }
+      /* ── 视图开关（树 / 扁平）与「全部差异」是两种东西 ──
+
+         树 / 扁平是同一个列表的两种**布局**：互斥、选中态留在原地，所以它们住在一
+         枚分段胶囊（dsh-git-cviews）里。「全部差异」是**钻进另一个页面**（整页换掉、
+         还要返回），不是第三种布局 —— 塞进同一个胶囊里，读者会以为它是第三种布局，
+         点下去会以为「列表没了」。所以胶囊保持原样，它做成胶囊**右边一枚独立的按钮**
+         （同一个字号/高度，无胶囊底，与胶囊隔 8px）。窄宽时两者一起换行也无妨。 */
       const viewSwitch = needsSetup || tab !== 'changes' ? null : h('span', {
-        key: 'views', className: 'dsh-git-cviews',
+        key: 'views', className: 'dsh-git-viewbar',
       },
-        viewButton('tree', '树', '文件树视图：按目录折叠'),
-        viewButton('flat', '扁平', '扁平文件视图：每个文件一行，名字在前、目录压暗，按路径排序'))
+        h('span', { key: 'capsule', className: 'dsh-git-cviews' },
+          viewButton('tree', '树', '文件树视图：按目录折叠'),
+          viewButton('flat', '扁平', '扁平文件视图：每个文件一行，名字在前、目录压暗，按路径排序')),
+        h('button', {
+          key: 'all',
+          type: 'button',
+          className: 'dsh-git-cview dsh-git-cview-page',
+          /* 没有任何改动时置灰：点进去看一张空页不是「速览」，只是浪费一次往返。 */
+          disabled: changesBadge <= 0,
+          title: changesBadge <= 0
+            ? '当前没有改动可看'
+            : '把这一批改动全摊在一页里看，按文件分组、只看差异行',
+          onClick: function () { setAllDiffOpen(true); setDiffTarget(null); setMergeTarget(null) },
+        }, '全部差异'))
 
       const header = h('div', { className: 'dsh-git-top' },
         h('span', { className: 'dsh-git-title' }, 'Git'),
@@ -6035,35 +6067,35 @@
                   : (changesBadge > 0
                     ? String(changesBadge) + ' 个文件有未提交的改动，点开可以逐个看差异'
                     : '未提交的改动'),
-                onClick: function () { setTab('changes'); setDiffTarget(null); setMergeTarget(null) } },
+                onClick: function () { setTab('changes'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } },
                 '变更',
                 changesBadge > 0 ? h('span', { key: 'n', className: 'dsh-git-tool-badge' }, String(changesBadge)) : null),
               h('button', { type: 'button', className: 'dsh-git-tab' + (tab === 'log' ? ' dsh-git-tab-on' : ''),
-                title: '提交历史', onClick: function () { setTab('log'); setDiffTarget(null); setMergeTarget(null) } }, '历史'),
+                title: '提交历史', onClick: function () { setTab('log'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } }, '历史'),
               /* 工作树页：每个仓库一组的 worktree 全景（26-wtreepane.js）。不带数字
                   角标 —— 与命令页同一条理由：组数既不稳定也不指导任何操作，数量在
                   页里说。 */
               h('button', { type: 'button', className: 'dsh-git-tab' + (tab === 'wtree' ? ' dsh-git-tab-on' : ''),
                 title: '工作树全景：每个仓库一组 —— 主目录与它经 git worktree add 建出的链接工作树',
-                onClick: function () { setTab('wtree'); setDiffTarget(null); setMergeTarget(null) } }, '工作树'),
+                onClick: function () { setTab('wtree'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } }, '工作树'),
               /* 命令页不带数字角标：面板执行过多少条 git 命令，这个数既不稳定也
                  不指导任何操作，放在页签上只是噪音；数量在读进来之后说在页面里。 */
               h('button', { type: 'button', className: 'dsh-git-tab' + (tab === 'cmdlog' ? ' dsh-git-tab-on' : ''),
                 title: '这个 git 面板自己执行过的 git 命令',
-                onClick: function () { setTab('cmdlog'); setDiffTarget(null); setMergeTarget(null) } }, '命令'),
+                onClick: function () { setTab('cmdlog'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } }, '命令'),
               /* 配置页分两档：项目配置只关于眼前这个仓库（只写 --local 的提交身份、
                  git 自己的两个换行键、远端清单），全局配置（79-globalconfig.js）管
                  插件与这台机器 —— 原先 DSH 设置面板里的那一页搬到了这里。 */
               h('button', { type: 'button', className: 'dsh-git-tab' + (tab === 'config' ? ' dsh-git-tab-on' : ''),
                 title: '项目配置与全局配置：项目管眼前这个仓库（会话完成后自动刷新/推送、提交身份、换行符与远端），全局管插件与这台机器（初始化分支、远程同步、快捷命令、git 位置、提交身份、本浏览器外观）',
-                onClick: function () { setTab('config'); setDiffTarget(null); setMergeTarget(null) } }, '配置'),
+                onClick: function () { setTab('config'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } }, '配置'),
               /* GitHub Actions：只在「origin 是 github.com」或「ghRepos 配了覆盖」时
                  出现（ghTabVisible，判定在上面的 ghRemoteSnap 那块）。切页签同样
                  收起 diff 与合并的钻下 —— 与其它四个按钮同一套手势。 */
               ghTabVisible === true
                 ? h('button', { type: 'button', className: 'dsh-git-tab' + (tab === 'gh' ? ' dsh-git-tab-on' : ''),
                   title: 'GitHub Actions：这个仓库（或项目配置里覆盖的仓库）的 workflow 运行记录',
-                  onClick: function () { setTab('gh'); setDiffTarget(null); setMergeTarget(null) } }, 'Actions')
+                  onClick: function () { setTab('gh'); setDiffTarget(null); setMergeTarget(null); setAllDiffOpen(false) } }, 'Actions')
                 : null),
         needsSetup ? null : syncGroup,
         needsSetup ? null : branchChip,
@@ -6283,6 +6315,76 @@
                 setCheckedAt(at, [text(diffTarget.path)], checked[key] !== true)
               }
             : undefined,
+          /* ── 按行暂存（55-diff.js 的行选择模式）的两个落点 ──
+
+             成功：整树重读（refresh 会把勾选、提交区、列表都换成操作后的样子）+ 差
+             异重读（setDiffAt 让 DiffView 的读取 effect 按新账重发 git/diff）+ 提示条
+             说清动了多少行。顺序要紧：refresh() 自己会清 okNote，提示必须写在它后面
+             —— 反过来的话那句话会被这一下抹掉。失败：把 git 的原话（或宿主那句人话）
+             送进面板的错误条，索引一个字节没动 —— 这一屏的补丁原样留着，读者可以
+             重新读一次再选。 */
+          onLineStageApplied: diffTarget.kind === 'file'
+            ? function (reply, mode, spots, hunks) {
+                const at = text(diffTarget.repo)
+                /* ── 这个文件退出列表勾选 ──
+                   提交按钮的自动 add 对勾选项做事，而按行暂存已经把索引里那几行挑好
+                   了；勾着的话提交前那次 `git add -- <路径>` 会把整文件连同调试日志
+                   一起塞进索引 —— 白挑。与「添加到忽略」写完清勾选同一先例：动作成功
+                   的那一刻就撤掉这本账，并在提示条同一句里说清。 */
+                const key = (at.length > 0 ? at + '\u001f' : '') + text(diffTarget.path)
+                const wasChecked = checked[key] === true
+                if (wasChecked === true) setCheckedAt(at, [text(diffTarget.path)], false)
+                refresh()
+                setDiffAt(function (previous) { return previous + 1 })
+                const did = mode === 'staged' ? '已取消暂存 ' : '已暂存 '
+                setOkNote(did + String(spots) + ' 处（' + String(hunks) + ' 段）：' + text(diffTarget.path)
+                  + (wasChecked === true ? '；这个文件已退出勾选，点提交只提交索引里那部分' : ''))
+              }
+            : undefined,
+          onLineStageFailed: diffTarget.kind === 'file'
+            ? function (message) { setError(text(message).length > 0 ? message : '按行暂存没有做成') }
+            : undefined,
+        })
+      } else if (tab === 'changes' && allDiffOpen) {
+        /* 一页看全部差异（55b-diffall.js）：变更页整页钻下，与单文件差异同一个形状。
+           数据全在这一页自己手里（两次 git/diff-all：已暂存 + 未暂存），面板只负责
+           三件事 —— 返回、把组头点开的文件交给 diffTarget、以及给一个会变的 sig 让它
+           知道该重读。 */
+        body = h(DiffAllView, {
+          key: 'diffall',
+          sessionId: sessionId,
+          repo: appliedRepo,
+          /* 折叠与滚动位置的家（见上面 allDiffBox 的注释）。 */
+          box: allDiffBox,
+          /* 侧栏 Ctrl 多选了别的仓库时，这一页只聚合生效仓库 —— 话写在页头，
+             读者不会把「别的仓库没进来」当成漏了文件。 */
+          scopeNote: changeGroups === null ? ''
+            : '这次只聚合生效仓库 ' + repoShortName(repoLabelMap(shownRepos), appliedRepo) + '（侧栏可切仓库）',
+          /* 与单文件差异的 diffSig 同一类账：⟳（diffAt）、整树重读（freshAt）、按行
+             暂存落地都会让它变，这一页跟着重读。 */
+          sig: String(diffAt) + '|' + String(freshAt),
+          onBack: function () { setAllDiffOpen(false) },
+          /* 组头右键：复用文件行那张菜单（至少「复制完整差异」在），范围与单文件
+             那一行一致 —— listKind 是工作区那一路，staged 只在这个文件只有已暂存
+             那一段时才为真（两段都有时按未暂存读，与「与本地比较」那一行的口径
+             同源）。 */
+          onFileContext: function (one, event) {
+            openFileMenu(fileMenuTarget('worktree', '', appliedRepo, one.path, {
+              untracked: one.untracked === true, staged: one.staged === true,
+              conflict: false, from: text(one.from), raw: one,
+            }), event)
+          },
+          onOpenFile: function (one) {
+            setDiffTarget(changeDiffTarget({
+              path: one.path,
+              staged: one.section === 'staged',
+              /* 未暂存那一段的「有未暂存改动」标记：changeDiffTarget 读它决定要不要
+                 读 worktree 分节（空串 = 只要另一段）。 */
+              workCode: one.section === 'staged' ? '' : 'M',
+              displayCode: one.status,
+              untracked: one.untracked === true,
+            }))
+          },
         })
       } else if (tab === 'changes') {
         body = h(ChangesPane, {

@@ -29,7 +29,7 @@
 .dsh-git-pop{position:absolute;left:8px;right:8px;bottom:100%;margin-bottom:8px;z-index:30;pointer-events:auto;box-sizing:border-box;height:74vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);color:var(--dsw-alias-label-primary);font-size:12px}
 .dsh-git-top{display:flex;align-items:center;gap:8px;row-gap:6px;flex-wrap:wrap;flex:none;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);position:relative}
 .dsh-git-tabs{display:flex;gap:2px;flex:none}
-.dsh-git-tab{border:none;background:0 0;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12px;padding:3px 10px;border-radius:6px;cursor:pointer}
+.dsh-git-tab{border:none;background:0 0;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12px;padding:3px 10px;border-radius:6px;cursor:pointer;white-space:nowrap}
 .dsh-git-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dsh-git-tab-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-weight:600}
 .dsh-git-title{font-weight:600;flex:none}
@@ -156,9 +156,19 @@
    它以前在列表上方单独占一行：两个词花掉列表一整行的高度。现在那点高度还给行。
    两个按钮做成一段凹槽里的选择，和头部那两个页签区分开 —— 页签换的是「看哪一页」，
    这个换的是「这一页怎么读」。 */
-.dsh-git-cviews{display:inline-flex;flex:none;gap:2px;margin-left:auto;padding:2px;border-radius:7px;background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-git-cviews{display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:7px;background:var(--dsw-alias-interactive-bg-hover)}
+/* 视图开关 + 「全部差异」：胶囊在左、独立按钮在右（margin-left:auto 把这一组推到
+   顶栏最右端）。两者隔 8px —— 「全部差异」不是第三种布局，不该住在胶囊里。 */
+.dsh-git-viewbar{display:inline-flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+/* 「全部差异」：与胶囊里的按钮同字号/高度，但自己一枚、无胶囊底；一枚看得见的
+   描边让它读起来像「会换页的按钮」，而不是一枚档位。 */
+.dsh-git-cview-page{flex:none;padding:1px 10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
+.dsh-git-cview-page:hover{border-color:var(--dsw-alias-border-l2)}
 .dsh-git-cview{border:none;background:0 0;color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:11px;line-height:16px;padding:1px 8px;border-radius:5px;cursor:pointer}
 .dsh-git-cview:hover{color:var(--dsw-alias-label-primary)}
+/* 置灰的一枚（没有改动时的「全部差异」）：与面板其它置灰控件同一档，悬停话术在
+   title 里（「当前没有改动可看」）。 */
+.dsh-git-cview:disabled,.dsh-git-cview:disabled:hover{color:var(--dsw-alias-label-secondary);opacity:.5;cursor:default}
 .dsh-git-cview-on{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-weight:600}
 .dsh-git-clist{flex:1;overflow:auto;padding:4px 0}
 /* 分组标题（默认变更列表 / 未跟踪的文件）读起来得像标题，但它仍然是树里的一行：
@@ -337,7 +347,7 @@ textarea.dsh-git-input{resize:vertical}
 /* 图标键（55-diff.js 的 diffIconButton：返回/⟳/☰）只在这个家族里：26px 的方块
    命中区、图标居中——没有文字，padding 不再撑它。 */
 .dsh-git-tool-ico{justify-content:center;width:26px;height:26px;padding:0}
-.dsh-git-tool-badge{display:inline-grid;place-items:center;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:#fff;font-size:9px;line-height:1}
+.dsh-git-tool-badge{display:inline-grid;place-items:center;flex:none;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:#fff;font-size:9px;line-height:1;white-space:nowrap}
 .dsh-git-grow{flex:0 1 auto;min-width:0}
 .dsh-git-banner{flex:none;display:flex;align-items:center;gap:6px;padding:5px 10px;background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1);font-size:11px}
 .dsh-git-banner-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-state-warn-primary)}
@@ -613,8 +623,11 @@ textarea.dsh-git-input{resize:vertical}
    的一档（.30 上下），底色跟半列走：左列红系、右列绿系。行尾回车符画成暗色 ⏎
    （dsh-git-dcr）：裸 \r 在 white-space:pre 下是换行，永远不能进 DOM 文本。 */
 .dsh-git-diffview{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
-.dsh-git-diffhead{display:flex;align-items:center;gap:6px;flex:none;padding:5px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
-.dsh-git-diffpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
+.dsh-git-diffhead{display:flex;align-items:center;gap:6px;row-gap:4px;flex-wrap:wrap;flex:none;padding:5px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
+/* 路径是这条头部最重要的一项：flex-basis 120px + min-width 80px，窄宽时它是把
+   其余控件挤到第二行，而不是自己被挤没（以前 flex:1 + min-width:0 会一路缩到 0）。
+   头部为此改成可换行（flex-wrap），行选择那一簇是一个整体项，换行时一起走。 */
+.dsh-git-diffpath{flex:1 1 120px;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
 .dsh-git-diffcount{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dsh-git-diffadd{color:var(--dsw-alias-state-success-primary)}
 .dsh-git-diffdel{color:var(--dsw-alias-state-error-primary)}
@@ -677,6 +690,38 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-diffwrap-wrap{width:100%;min-width:100%}
 /* 头部的回车符开关：框是 stageBox 那只，文案跟在后面，点文案也翻。 */
 .dsh-git-diffcr{display:inline-flex;align-items:center;gap:1px;flex:none;font-size:11px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}
+/* ── 按行暂存（55-diff.js 的行选择模式）──
+   头部的模式开关与计数同回车符那一组同一个手势；行首的框占一个固定 14px 的槽，
+   上下文行留空槽 —— 有框和没框的行文字起点因此对齐（与行号沟同一个理由：对齐
+   靠的是固定宽度，不是每行各自碰巧一样宽）。 */
+.dsh-git-diffpick{display:inline-flex;align-items:center;gap:1px;flex:none;font-size:11px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}
+.dsh-git-diffpickcount{flex:none;font-size:11px;color:var(--dsw-alias-brand-primary);white-space:nowrap}
+/* 行选择这一簇：开关 + 已选计数 + 两个方向按钮。簇内 4px、簇外左侧一条 1px 分隔线
+   —— 与文件级的「暂存 / 取消暂存」分开，读者一眼知道哪个按钮对哪一层。整簇是一个
+   flex 项：头部窄到放不下时它整体换到第二行，路径与增删数留在第一行。 */
+.dsh-git-diffpickbar{display:inline-flex;align-items:center;gap:4px;flex:none;padding-left:8px;border-left:1px solid var(--dsw-alias-border-l1)}
+/* 「这个文件不能按行」的那句话：长句收成一个省略号，全文在 title 里 —— 头部这一排
+   已经够挤，不能让它把路径挤没。 */
+.dsh-git-diffwhy{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dpick{display:inline-block;width:14px;flex:none;text-align:center;-webkit-user-select:none;user-select:none}
+/* ── 一页看全部差异（55b-diffall.js）──
+   整页一个滚动条：正文是唯一的滚动容器，每组的补丁自己按内容长高（PatchBody 的
+   节点没有高度约束时就是全量，虚拟窗口按「全部」对待）—— 组头 sticky 在滚动时
+   还看得见是哪一段，这正是「一次摊平看」要的。组与组之间一条分隔线，取变更树分组
+   的同一套观感。 */
+.dsh-git-dallview{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
+.dsh-git-dallbody{flex:1;min-height:0;overflow:auto}
+/* 组间那条线用 border-l2（l1 在深色主题里淡到和间距分不出来）：一屏几十组时，
+   线是「一组到哪儿结束」的唯一凭据。 */
+.dsh-git-dagroup{display:block;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.dsh-git-dah{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:6px;padding:3px 8px;background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1);font-size:11px;cursor:pointer;-webkit-user-select:none;user-select:none}
+.dsh-git-dah:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-git-dacaret{flex:none;width:10px;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dapath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-primary)}
+.dsh-git-dapath:hover{text-decoration:underline}
+.dsh-git-dasec{flex:none;font-size:10px;color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1);border-radius:4px;padding:0 4px;white-space:nowrap}
+.dsh-git-danote{padding:4px 10px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dafoot{padding:6px 10px;font-size:11px;color:var(--dsw-alias-state-warn-primary);background:var(--dsw-alias-bg-layer-2);border-top:1px solid var(--dsw-alias-border-l1)}
 
 /* ── 仓库切换列表 ──
     一个工作区里嵌着多个仓库时，左栏分支树和变更页各有一列这样的行。它刻意不用

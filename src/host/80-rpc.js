@@ -359,6 +359,20 @@ onRpc('git/patch-text', function (input) { return readPatchText(input) })
    「命令」页 —— 与 git/diff 同一条理由。 */
 onRpc('git/blame', function (input) { return readBlame(input) })
 
+/* 按行暂存（客户端 55-diff.js 的行选择模式）：宿主按同一个 mode 自己重读一次补丁，
+   按客户端给的 (hunk, 行) 坐标重建一份只含所选行的补丁（两个方向都生成「old = 索引、
+   new = 结果」那一份），经 stdin 交给 `git apply --cached`。它是**改动索引**的动作，
+   所以进「命令」页、并让读缓存失效；输入不合法、坐标对不上（差异已经变了）、未跟踪
+   或整文件新增/删除这类按行拆不开的形状一律 ok:false，索引一个字节不动
+   （68-detail.js 的 stageLinesRun）。 */
+onRpc('git/stage-lines', function (input) { return stageLinesRun(input) })
+
+/* 一页看全部差异（客户端 55b-diffall.js 的 DiffAllView）：一次 `git diff` 拿整批
+   补丁，按 `diff --git` 切成每文件一段（未跟踪的那几个额外 `--no-index` 读，封顶），
+   总量封顶、截断如实说（68-detail.js 的 readDiffAll）。只读、不进缓存、不进「命令」
+   页 —— 与 git/diff 同一条理由。 */
+onRpc('git/diff-all', function (input) { return readDiffAll(input) })
+
 /* 三方合并界面（客户端 59-merge.js）的两条：conflict 读 :1:/ :2:/ :3: 三个阶段加
    两侧标签（68-detail 那条 diff 的邻居，同样只读、不进缓存、不进命令页）；
    conflict-save 把解决结果写回工作区并 git add 标记已解决 —— 它是变更类动作，

@@ -53,6 +53,7 @@ export const SUITES = [
   ['gp82-body.mjs', 'gp82-client-test.mjs'],
   ['gp91-body.mjs', 'gp91-client-test.mjs'],
   ['gp95-body.mjs', 'gp95-commitchecked-test.mjs'],
+  ['gp99-body.mjs', 'gp99-diffall-partial-test.mjs'],
   ['bench-body.mjs', 'bench.mjs'],
   ['bench-branch-body.mjs', 'bench-branch.mjs'],
 ]
