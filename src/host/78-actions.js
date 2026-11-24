@@ -390,9 +390,20 @@ async function revertPathsRun(input, desc) {
 
 /* ── git/branch-upstream：改一个本地分支跟踪的远端分支 ──
  *
- * 两种形状，客户端的「修改跟踪分支…」选择层（80-panel.js）各发一种：
- *   { branch, upstream: { remote, branch } } → git branch --set-upstream-to=<r>/<b> <本地分支>
- *   { branch, unset: true }                  → git branch --unset-upstream <本地分支>
+ * 两种形状，客户端的「修改跟踪分支…」选择层（80-panel.js 的 ctxSetUpstream）各发一种：
+ *   { name, upstream: { remote, branch } } → git branch --set-upstream-to=<r>/<b> <本地分支>
+ *   { name, unset: true }                  → git branch --unset-upstream <本地分支>
+ *
+ * 本地分支名的字段是 name —— 与同文件的 branchRenameRun、80-rpc.js 的
+ * git/branch-delete 同一个惯例；这个接口里 branch 还被 upstream.branch（**上游**分支
+ * 名）占着，本地分支名再叫 branch 就两个 branch 搅在一起了。input.branch 保留为
+ * 兼容别名（老形状 {branch, ...} 照收），优先级：给了 name 就只认 name，没给 name
+ * （不是字符串）才读 branch —— 见下面的 rawName。
+ *
+ * 这里曾只读 input.branch，而客户端一直发 name：请求体里永远没有那个字段，于是
+ * 「修改跟踪分支…」（绑定与取消跟踪都算）每次都拿到空名字、直接 bad-value，面板
+ * 顶部那条黄条报的就是下面那句 stderr。改名以 name 为准是最小修：字段惯例本来就
+ * 是 name，兼容别名让老调用点一个字节不用改。
  *
  * git 对非当前分支同样接受 --set-upstream-to（改的只是那条 branch.<name>.remote /
  * merge 配置），所以从分支树右键任何本地分支都能改，不需要先检出。名字的清洗沿用
@@ -402,7 +413,11 @@ async function revertPathsRun(input, desc) {
  * git/pull 在 80-rpc.js 里内联「绑定上游」/「拉取」是同一个先例：两种形状是两件事，
  * 命令页里要认得出是哪一件。 */
 async function branchUpstreamRun(input) {
-  const name = cleanRefHalf(input != null && isStr(input.branch) ? input.branch : '')
+  /* name 优先、branch 只是兼容别名（理由见上面的契约注释）。两个都没给才是空名。 */
+  const rawName = input != null && isStr(input.name)
+    ? input.name
+    : (input != null && isStr(input.branch) ? input.branch : '')
+  const name = cleanRefHalf(rawName)
   if (name === null || name.length === 0) {
     return { ok: false, error: 'bad-value', stderr: '需要一个合法的本地分支名：不能为空、不能以 - 开头、不能含控制字符' }
   }
