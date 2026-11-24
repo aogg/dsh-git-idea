@@ -9,19 +9,31 @@
  *     出来，客户端退化成裸 commit（不带 paths、不带 stageAll），只有索引里原有的
  *     东西进了提交（命令页里能看到那次提交没有 `git add`）。
  *
- * 本套件盯五件事（前三条是主清单，后两条是同源修复）：
+ * 本套件现在盯十二节（§1~§12，review 两轮逐项补过）：
  *   1. 展开未跟踪目录、勾叶子 → 提交按钮按「勾 1 项」计，git/commit 的 paths 就是
  *      叶子的全路径，不带 stageAll，也不发独立的 git/stage；
+ *      1b. 组工具条「添加」对展开出来的叶子同样生效（pickedOf —— 叶子没有 change
+ *          条目，得摊成合成条目才喂得动 onSetStaged）；
  *   2. 已暂存 + 叶子混合勾选 → 勾选数 2，但要 add 的只有叶子；paths 里没有已暂存
  *      的路径（它本来就随索引进这次提交）；
  *   3. 多仓库：别的仓库前缀（repoAbs + \u001f）的键不误算进生效仓库 —— 勾了 beta
  *      的目录，alpha 的提交清单里没有它，清账也只清 alpha 兑现的键；
+ *      3b. 多仓库：生效仓库（alpha）展开出来的叶子勾选 → commit paths 带叶子全路径；
  *   4. 账本残留（刷新后已经不在 changes 里的路径）被过滤：不进 paths（pathspec
  *      匹配不上会让整次 `git add` 打回），也不进按钮计数；
  *   5. 提交成功清账「只清兑现的」：这次进了 picked 的键清掉，没兑现的叶子勾原样
  *      留着（回到那棵树里框还是 ☑）；
- *   附：组工具条的「添加」对展开出来的叶子同样生效（pickedOf 的修复）—— 叶子没有
- *       change 条目，得摊成合成条目才喂得动 onSetStaged。
+ *   6. 叶子文件消失、目录条目仍在 → 残留叶子键不进 paths（叶子键要用展开清单
+ *      props.untrackedFiles[dir] 证明「现在存在」，只按目录前缀放行不够）；
+ *   7. 勾整片未跟踪目录的主流程回归：paths 就是 ['notes/'] 这一条目录条目；
+ *   8. 目录键 + 叶子键同账 → 组工具条与提交栏共用同一套去重：「勾选 1 项」、
+ *      添加只发 ['notes/']；
+ *   9. 「添加」叶子后不出现重复行（不再 A 与 ? 两行、两个同名目录节点）——
+ *      展开清单剔除已进索引的叶子，整片进索引的目录条目从乐观快照撤下；
+ *  10. 勾整片目录 → 添加 → 提交：目录键随它兑现的叶子一起清账；
+ *  11. stageAll 兜底：paths 不给、stageAll:true；清账按 delivered，没兑现的残留勾
+ *      不误清；
+ *  12. 勾已暂存的文件：悬停不再说「先 git add … 0 项」，提交成功后勾选清掉。
  *
  * mock 与 gp91 同一形状：git/panel 按变量 reply / repoReplies 应答，git/untracked
  * 按目录回叶子清单，git/stage 与 git/commit 记录后照常 ok。勾选/提交的落点全部按
@@ -52,7 +64,11 @@ host.call = function (method, args) {
   if (method === 'git/panel') {
     calls.push({ method: method, args: args })
     if (confirmReply != null && args != null && Array.isArray(args.paths) && args.paths.length > 0) {
-      return Promise.resolve(confirmReply)
+      /* 真 Host 的按路径读是**局部**答复（partial:true + paths）：mergePanelStatus
+         只替换它答过的那些条目、其余原样保留。这里必须照这个形状答，否则整份替换会
+         把乐观补丁里「清掉展开清单 / 撤掉整片进索引的目录条目」那一段盖过去，测试
+         也就钉不住那段修复。 */
+      return Promise.resolve(Object.assign({}, confirmReply, { partial: true, paths: args.paths }))
     }
     if (repoReplies != null && args != null && repoReplies[args.repo] !== undefined) {
       return Promise.resolve(repoReplies[args.repo])
@@ -116,12 +132,12 @@ const tickRow = async function (t, label) {
   await wait(10)
 }
 /* 展开未跟踪目录：双击那一行（toggleUntracked），等 git/untracked 的答复落地。 */
-const expandDir = async function (t, label) {
+const expandDir = async function (t, label, settleFn) {
   const row = trowByText(t, label)
   if (row === undefined || typeof row.props.onDoubleClick !== 'function') throw new Error('展不开「' + label + '」')
   row.props.onDoubleClick()
   await wait(20)
-  return await settle()
+  return await (settleFn === undefined ? settle : settleFn)()
 }
 /* 干净重挂：fiber 全清，面板从零开始（勾选账也空）。 */
 const openChanges = async function () {
@@ -255,6 +271,49 @@ multi = await settle95()
 ok('清账只清生效仓库兑现的：alpha 那条回 ☐', boxOf(multi, 'alpha-mod.txt') !== undefined && textOf(boxOf(multi, 'alpha-mod.txt')) === '☐')
 ok('别的仓库（beta）的勾原样留着：它的提交没有发生',
   boxOf(multi, 'beta-dir/') !== undefined && textOf(boxOf(multi, 'beta-dir/')) === '☑')
+repoReplies = null
+reposReply = null
+
+console.log('')
+console.log('=== 3b. 多仓库：生效仓库展开出来的叶子勾选 → commit paths 带叶子 ===')
+const alphaLeaf = repoStatus('/tmp/ws/alpha', {
+  unstaged: [{ path: 'alpha-mod.txt', code: ' M' }],
+  untracked: [{ path: 'alpha-notes/', code: '??' }],
+})
+const betaLeaf = repoStatus('/tmp/ws/beta', { untracked: [{ path: 'beta-dir/', code: '??' }] })
+reply = alphaLeaf
+reposReply = { ok: true, workspace: '/tmp/ws', repos: ['/tmp/ws/alpha', '/tmp/ws/beta'], manual: [], missing: [] }
+repoReplies = { '/tmp/ws/alpha': alphaLeaf, '/tmp/ws/beta': betaLeaf }
+untrackedListing['alpha-notes/'] = ['alpha-notes/alpha-leaf.md']
+const pop96 = async () => renderUntilStable(makeElement(popover, { sessionId: 's-96' }), 'pop96')
+const settle96 = async () => { let t = null; for (let i = 0; i < 4; i += 1) { t = await pop96(); await wait(10) } return t }
+let leafTree = await pop96()
+await wait(20)
+leafTree = await pop96()
+await clickText(leafTree, '变更')
+leafTree = await pop96()
+pickRepo(leafTree, '/tmp/ws/alpha').props.onClick({})
+await wait(10)
+leafTree = await pop96()
+pickRepo(leafTree, '/tmp/ws/alpha').props.onClick({ ctrlKey: true })
+await wait(10)
+leafTree = await pop96()
+pickRepo(leafTree, '/tmp/ws/beta').props.onClick({ ctrlKey: true })
+await wait(30)
+leafTree = await settle96()
+leafTree = await settle96()
+leafTree = await expandDir(leafTree, 'alpha-notes/', settle96)
+await tickRow(leafTree, 'alpha-leaf.md')
+leafTree = await settle96()
+ok('多仓库里勾生效仓库展开的叶子：按钮只说勾了 1 项', buttonText(leafTree) === '提交 勾选1 项')
+ok('悬停说要 add 的 1 项（叶子是生效仓库自己的路径）',
+  buttonTitle(leafTree).indexOf('先 git add 勾选中尚未暂存的 1 项') >= 0)
+commitCalls.length = 0
+tree = leafTree
+tree = await sendCommit('alpha 展开出来的叶子随提交走', settle96)
+ok('git/commit 的 paths 含 alpha 的叶子全路径（前缀剥对了、展开清单也对上了）',
+  commitCalls.length === 1
+  && JSON.stringify(commitCalls[0].paths) === JSON.stringify(['alpha-notes/alpha-leaf.md']))
 repoReplies = null
 reposReply = null
 
