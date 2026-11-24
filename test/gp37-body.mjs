@@ -759,19 +759,25 @@ ok('滚动收走菜单（菜单自己内部的滚动不算）', ctxMenus().lengt
 
 /* ── 分支行的右键菜单 ──
 
-   本地 = 签出 → 新建分支… → 推送 → 重命名分支… → 分隔线 → 复制分支名称 →
-   修改跟踪分支… → 分隔线 → 删除分支（两段式确认，-d 被拒才给 -D）；远程 = 签出
-   （检出为本地分支）+ 分隔线 + 复制（远端分支没有「跟踪谁 / 重命名」这些本地才有
-   的事，新项与删除都不给）；HEAD 组的行也是分支行，它就是当前分支，删除项与签出
-   都由面板置灰。菜单项一律按文案找：按钮下标会随菜单加项漂移，按文字定位才钉得住
-   「点的是删除」。夹具里放一个 release/one，顺手看一眼含 / 的分支按目录折叠。 */
+   本地 = 签出 → 新建分支… → 拉取 → 变基 → 推送 → 合并×2 → 重命名分支… → 分隔线 →
+   复制分支名称 → 修改跟踪分支… → 分隔线 → 删除分支（两段式确认，-d 被拒才给 -D）；
+   远程 = 签出（检出为本地分支）→ 新建分支… → 更新这个远端 → 分隔线 → 合并到当前分支
+   → 合并到当前分支（--no-ff）→ 变基 → 分隔线 → 复制分支名称 → 分隔线 → 删除远端分支…
+   （本地才有的推送 / 拉取 / 重命名 / 修改跟踪分支一件都不给；远端行的动作各发什么
+   请求逐条钉在 calls 上）；HEAD 组的行也是分支行，它就是当前分支，删除项与签出都由
+   面板置灰。菜单项一律按文案找：按钮下标会随菜单加项漂移，按文字定位才钉得住
+   「点的是删除」。夹具里放一个 release/one，顺手看一眼含 / 的分支按目录折叠；两个
+   远端各有一条同名的 ro，用来验「远端行的动作只认自己那一组」。 */
 console.log('')
-console.log('== 分支行右键：本地=签出/新建/推送/重命名+复制+删除（两段式），远程=签出+复制 ==')
+console.log('== 分支行右键：本地=签出/新建/拉取/变基/推送/合并/重命名+复制+跟踪+删除（两段式），远程=签出/新建/更新/合并×2/变基/复制/删除远端（两段式）==')
 const brSavedCall = host.call
 const branchRefs = {
   ok: true, repo: '/tmp/ws', current: ['main'],
   local: [{ segments: ['stable'], data: 'stable' }, { segments: ['main'], data: 'main' }, { segments: ['feature'], data: 'feature' }, { segments: ['release', 'one'], data: 'release/one' }],
-  remote: [{ name: 'origin', refs: [{ segments: ['origin', 'ro'], data: 'origin/ro' }] }],
+  remote: [
+    { name: 'origin', refs: [{ segments: ['origin', 'ro'], data: 'origin/ro' }] },
+    { name: 'github', refs: [{ segments: ['github', 'ro'], data: 'github/ro' }] },
+  ],
 }
 host.call = function (method, args) {
   if (method === 'git/refs') return Promise.resolve(branchRefs)
@@ -901,8 +907,12 @@ host.call = function (method, args) {
   return brSavedCall(method, args)
 }
 
-/* 远程分支行：只有「签出（检出为本地分支）」+ 分隔线 + 「复制分支名称」—— 没有修
-   改跟踪分支…，也没有删除（远端分支没有「跟踪谁 / 重命名」这些本地才有的事） */
+/* 远程分支行的菜单：签出（检出为本地分支）→ 新建分支… → 更新这个远端 → 分隔线 →
+   合并到当前分支 → 合并到当前分支（--no-ff）→ 变基 → 分隔线 → 复制分支名称 →
+   分隔线 → 删除远端分支…。八项 + 三条分隔线；本地才有的推送 / 拉取 / 重命名分支… /
+   修改跟踪分支… 一项都不在。每个动作发给 rpc 的东西都钉在 calls 上 —— 远端行的名字
+   是完整的 origin/ro，合并/变基的 target 与新建分支的起点都要是它，删除远端分支则
+   要拆成 remote + branch 两半。 */
 fibers.clear()
 brTree = await openPanel()
 await wait(15)
@@ -910,14 +920,203 @@ brTree = await settle('pop')
 await openBranchCtx('origin/ro')
 const roMenu = byClass(brTree, 'dsh-git-menu')[0]
 const roItems = roMenu === undefined ? [] : buttons(roMenu)
-ok('远程分支行只有「签出（检出为本地分支）」+分隔线+「复制分支名称」（没有修改跟踪分支…、没有删除）',
-  roItems.length === 2 && roItems.map(textOf).join('|') === '签出（检出为本地分支）|复制分支名称'
-  && byClass(roMenu, 'dsh-git-menu-sep').length === 1
-  && roItems.every((b) => textOf(b).indexOf('修改跟踪分支') < 0 && textOf(b).indexOf('删除') < 0))
-roItems.find((b) => textOf(b) === '复制分支名称').props.onClick({ stopPropagation() {} })
+const roItem = (label) => roItems.find((b) => textOf(b) === label)
+ok('远程分支行八项依序：签出（检出为本地分支）/新建分支…/更新这个远端/合并×2/变基/复制分支名称/删除远端分支…',
+  roItems.length === 8
+  && roItems.map(textOf).join('|') === '签出（检出为本地分支）|新建分支…|更新这个远端|合并到当前分支|合并到当前分支（--no-ff）|变基|复制分支名称|删除远端分支…')
+ok('远程行三条分隔线：更新这个远端之后一条、复制分支名称之前一条、删除远端分支…之前一条',
+  byClass(roMenu, 'dsh-git-menu-sep').length === 3)
+ok('本地才有的动作一件都不在远端行（推送 / 拉取 / 重命名分支… / 修改跟踪分支…）',
+  ['推送', '拉取', '重命名分支…', '修改跟踪分支…'].every((l) => roItem(l) === undefined))
+roItem('复制分支名称').props.onClick({ stopPropagation() {} })
 await wait(15)
 brTree = await settle('pop')
 ok('远程行的复制也落提示条', textOf(byClass(brTree, 'dsh-git-oknote')[0]).indexOf('请手动复制分支名：origin/ro') >= 0)
+
+/* a. 新建分支…：起点是行上的完整远程引用名（origin/ro），不是末段 ro —— 提交时
+   git/branch-create 的 at 就是它。本地行照旧给本地分支名。 */
+console.log('')
+console.log('== 远端行的「新建分支…」以 <远端>/<分支> 为起点 ==')
+const remoteAtMark = calls.length
+await openBranchCtx('origin/ro')
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '新建分支…').props.onClick({ stopPropagation() {} })
+await wait(15)
+brTree = await settle('pop')
+const remoteAtPrompt = byClass(brTree, 'dsh-git-prompt')[0]
+ok('远端行的「新建分支…」把起点钉成完整远程引用名 origin/ro',
+  remoteAtPrompt !== undefined
+  && textOf(byClass(remoteAtPrompt, 'dsh-git-hint')[0]) === '新分支名（起点 origin/ro）')
+collect(remoteAtPrompt).find((n) => n.type === 'input').props.onChange({ target: { value: 'from-ro' } })
+await wait(5)
+brTree = await settle('pop')
+buttons(byClass(brTree, 'dsh-git-prompt')[0]).find((b) => textOf(b) === '创建').props.onClick({ stopPropagation() {} })
+await wait(20)
+brTree = await settle('pop')
+const remoteCreate = calls.slice(remoteAtMark).filter((c) => c.method === 'git/branch-create')
+console.log('  git/branch-create 的参数:', JSON.stringify(remoteCreate.map((c) => c.args)))
+ok('提交后 git/branch-create 收到 {name:\'from-ro\', at:\'origin/ro\'}（起点不是 ro、也不是本地名）',
+  remoteCreate.length === 1 && remoteCreate[0].args.name === 'from-ro' && remoteCreate[0].args.at === 'origin/ro')
+const localAtMark = calls.length
+await openBranchCtx('stable')
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '新建分支…').props.onClick({ stopPropagation() {} })
+await wait(15)
+brTree = await settle('pop')
+const localAtPrompt = byClass(brTree, 'dsh-git-prompt')[0]
+ok('（对照）本地分支行的起点仍是本地分支名 stable',
+  localAtPrompt !== undefined
+  && textOf(byClass(localAtPrompt, 'dsh-git-hint')[0]) === '新分支名（起点 stable）')
+collect(localAtPrompt).find((n) => n.type === 'input').props.onChange({ target: { value: 'from-stable' } })
+await wait(5)
+brTree = await settle('pop')
+buttons(byClass(brTree, 'dsh-git-prompt')[0]).find((b) => textOf(b) === '创建').props.onClick({ stopPropagation() {} })
+await wait(20)
+brTree = await settle('pop')
+const localCreate = calls.slice(localAtMark).filter((c) => c.method === 'git/branch-create')
+ok('（对照）本地行提交的是 at:\'stable\'',
+  localCreate.length === 1 && localCreate[0].args.at === 'stable' && localCreate[0].args.name === 'from-stable')
+
+/* b. 合并 / --no-ff / 变基：都走 git/sequence，target 是行上的完整名字 origin/ro ——
+   git 自己就认得 <远端>/<分支>，客户端不另造一套写法。noFf 只在 --no-ff 那条出现。 */
+console.log('')
+console.log('== 远端行的合并/变基：git/sequence 的 target 是 origin/ro ==')
+const seqArgsRun = async (label) => {
+  await openBranchCtx('origin/ro')
+  const mark = calls.length
+  buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === label).props.onClick({ stopPropagation() {} })
+  await wait(20)
+  brTree = await settle('pop')
+  const one = calls.slice(mark).filter((c) => c.method === 'git/sequence')
+  return one.length === 1 ? one[0].args : null
+}
+const mergeArgs = await seqArgsRun('合并到当前分支')
+ok('「合并到当前分支」发 git/sequence：op=merge / action=start / targets=[\'origin/ro\']，且不带 noFf',
+  mergeArgs !== null && mergeArgs.op === 'merge' && mergeArgs.action === 'start'
+  && JSON.stringify(mergeArgs.targets) === '["origin/ro"]' && mergeArgs.noFf !== true)
+const noffArgs = await seqArgsRun('合并到当前分支（--no-ff）')
+ok('「合并到当前分支（--no-ff）」同样 op=merge / targets=[\'origin/ro\']，另带 noFf:true',
+  noffArgs !== null && noffArgs.op === 'merge' && noffArgs.action === 'start'
+  && noffArgs.noFf === true && JSON.stringify(noffArgs.targets) === '["origin/ro"]')
+const rebaseArgs = await seqArgsRun('变基')
+console.log('  git/sequence 的三次参数:', JSON.stringify([mergeArgs, noffArgs, rebaseArgs]))
+ok('远端行的「变基」发 git/sequence：op=rebase / action=start / targets=[\'origin/ro\']（不带 noFf）',
+  rebaseArgs !== null && rebaseArgs.op === 'rebase' && rebaseArgs.action === 'start'
+  && JSON.stringify(rebaseArgs.targets) === '["origin/ro"]' && rebaseArgs.noFf !== true)
+
+/* c. 更新这个远端：只 fetch 右键这一行的那个远端，不带 --all 的其它变体 */
+console.log('')
+console.log('== 远端行的「更新这个远端」只抓那一个远端 ==')
+await openBranchCtx('origin/ro')
+const fetchMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '更新这个远端').props.onClick({ stopPropagation() {} })
+await wait(25)
+brTree = await settle('pop')
+const fetchCalls = calls.slice(fetchMark).filter((c) => c.method === 'git/fetch')
+ok('「更新这个远端」发 git/fetch 且带 remote:\'origin\'（既没有 unshallow 也没有 depth）',
+  fetchCalls.length === 1 && fetchCalls[0].args.remote === 'origin'
+  && fetchCalls[0].args.unshallow === undefined && fetchCalls[0].args.depth === undefined)
+/* 同一个动作、另一个远端：远端名来自右键那一行，不是写死的 origin。 */
+await openBranchCtx('github/ro')
+const ghFetchMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '更新这个远端').props.onClick({ stopPropagation() {} })
+await wait(25)
+brTree = await settle('pop')
+const ghFetchCalls = calls.slice(ghFetchMark).filter((c) => c.method === 'git/fetch')
+console.log('  github/ro 的 git/fetch 参数:', JSON.stringify(ghFetchCalls.map((c) => c.args)))
+ok('「更新这个远端」对 github/ro 发的是 remote:\'github\'（不是写死的 origin）',
+  ghFetchCalls.length === 1 && ghFetchCalls[0].args.remote === 'github'
+  && ghFetchCalls[0].args.unshallow === undefined && ghFetchCalls[0].args.depth === undefined)
+
+/* d. 删除远端分支：两段式 —— 第一次点只武装、不发请求，第二次点才发一次
+   git/branch-delete-remote，payload 的两半是 remote / branch（分支名不含远端前缀）。
+   武装键串把仓库 + 远端 + 分支三件一起写进去。这一格每次开菜单都会被
+   openBranchMenu 作废，所以「换一行再右键」永远看不到上一次的武装 —— 跨远端串号
+   在界面上不可达，唯一看得见的证据是武装那一刻写进 state 的键（菜单正是拿它渲染
+   「确认删除远端 …」）。下面直接读挂载后的 hook state：只拿分支名（或只拿远端名）
+   当键的实现写出来的值与这里要求的不等，这两条断言因此会真的失败，而不是恒真。 */
+console.log('')
+console.log('== 删除远端分支：两段式 + 武装键带仓库/远端/分支 ==')
+const armedKeyOf = () => {
+  for (const fiber of fibers.values()) {
+    for (const value of fiber.hooks) {
+      if (typeof value === 'string' && value.indexOf('rdel:') === 0) return value
+    }
+  }
+  return ''
+}
+await openBranchCtx('origin/ro')
+let rdelMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '删除远端分支…').props.onClick({ stopPropagation() {} })
+await wait(15)
+brTree = await settle('pop')
+const armedRemoteItems = buttons(byClass(brTree, 'dsh-git-menu')[0])
+ok('第一段只武装：按钮换成「确认删除远端 origin/ro」，rpc 一次都没发',
+  armedRemoteItems.length === 8
+  && armedRemoteItems.find((b) => textOf(b) === '确认删除远端 origin/ro') !== undefined
+  && calls.slice(rdelMark).every((c) => c.method !== 'git/branch-delete-remote'))
+const originArmKey = armedKeyOf()
+console.log('  武装键（origin/ro）:', JSON.stringify(originArmKey))
+/* 键 = rdel: + 仓库 + \\u001f + <远端>/<分支>。单仓库面板里那个仓库半句是空串
+   （appliedRepo 为空），所以只钉结构：一个分隔符、末段是完整的 origin/ro。只写
+   分支名（...\\u001fro）或只写远端名（...\\u001forigin）都过不了这两句。 */
+const armKeyHits = (key, ref) => key.indexOf('rdel:') === 0
+  && key.split('\u001f').length === 2
+  && key.slice(-(ref.length + 1)) === '\u001f' + ref
+ok('武装键是 rdel: + 仓库 + \\u001f + origin/ro（末段是完整引用名，不是只有 ro）',
+  armKeyHits(originArmKey, 'origin/ro'))
+/* 跨类型不串：此刻的武装只属于远端行 —— 换一个本地分支右键，删除项仍是未武装的
+   「删除分支」，整张本地菜单里也没有「确认删除 …」那一款（远端那一套没有漏过来）。 */
+await openBranchCtx('stable')
+const stableAfterArmItems = buttons(byClass(brTree, 'dsh-git-menu')[0])
+ok('远端行武装后右键本地分支 stable：删除项仍是未武装的「删除分支」（跨类型不串）',
+  stableAfterArmItems.length === 11
+  && stableAfterArmItems.find((b) => textOf(b) === '删除分支') !== undefined
+  && stableAfterArmItems.every((b) => textOf(b).indexOf('确认删除') < 0))
+/* 同一个分支名、另一个远端：github/ro 单独武装后确认项必须点名 github，键也必须
+   与 origin/ro 的不同 —— 键里只写分支名的话这两个键会一模一样。 */
+await openBranchCtx('github/ro')
+const ghArmMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '删除远端分支…').props.onClick({ stopPropagation() {} })
+await wait(15)
+brTree = await settle('pop')
+const ghItems = buttons(byClass(brTree, 'dsh-git-menu')[0])
+ok('github/ro 自己武装后是「确认删除远端 github/ro」，且第一段一次 rpc 都没发',
+  ghItems.length === 8
+  && ghItems.find((b) => textOf(b) === '确认删除远端 github/ro') !== undefined
+  && ghItems.every((b) => textOf(b).indexOf('确认删除远端 origin/') < 0)
+  && calls.slice(ghArmMark).every((c) => c.method !== 'git/branch-delete-remote'))
+const githubArmKey = armedKeyOf()
+console.log('  武装键（github/ro）:', JSON.stringify(githubArmKey))
+ok('同名分支、不同远端：github/ro 的武装键末段是 github/ro，且与 origin/ro 的键不同（键里带着远端名）',
+  armKeyHits(githubArmKey, 'github/ro')
+  && githubArmKey !== originArmKey)
+/* github/ro 也走完第二段：rpc 收到的是 remote='github'，不是写死的 origin。 */
+rdelMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '确认删除远端 github/ro').props.onClick({ stopPropagation() {} })
+await wait(25)
+brTree = await settle('pop')
+const ghDelCalls = calls.slice(rdelMark).filter((c) => c.method === 'git/branch-delete-remote')
+console.log('  github/ro 的 git/branch-delete-remote 参数:', JSON.stringify(ghDelCalls.map((c) => c.args)))
+ok('github/ro 第二段发一次 git/branch-delete-remote：remote=\'github\'、branch=\'ro\'',
+  ghDelCalls.length === 1 && ghDelCalls[0].args.remote === 'github' && ghDelCalls[0].args.branch === 'ro')
+ok('删完 github 的菜单收起，提示条说清删的是 github/ro',
+  byClass(brTree, 'dsh-git-menu').length === 0
+  && textOf(byClass(brTree, 'dsh-git-oknote')[0]).indexOf('已删除远端分支 github/ro') >= 0)
+/* origin/ro 再走一遍同一套两段式（对照：两条远端各自生效）。 */
+await openBranchCtx('origin/ro')
+rdelMark = calls.length
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '删除远端分支…').props.onClick({ stopPropagation() {} })
+await wait(15)
+brTree = await settle('pop')
+buttons(byClass(brTree, 'dsh-git-menu')[0]).find((b) => textOf(b) === '确认删除远端 origin/ro').props.onClick({ stopPropagation() {} })
+await wait(25)
+brTree = await settle('pop')
+const rdelCalls = calls.slice(rdelMark).filter((c) => c.method === 'git/branch-delete-remote')
+console.log('  git/branch-delete-remote 的参数:', JSON.stringify(rdelCalls.map((c) => c.args)))
+ok('第二段才发一次 git/branch-delete-remote：remote=\'origin\'、branch=\'ro\'（branch 不含远端前缀）',
+  rdelCalls.length === 1 && rdelCalls[0].args.remote === 'origin' && rdelCalls[0].args.branch === 'ro')
+ok('删完菜单收起，提示条说清删的是远端服务器上那条',
+  byClass(brTree, 'dsh-git-menu').length === 0
+  && textOf(byClass(brTree, 'dsh-git-oknote')[0]).indexOf('已删除远端分支 origin/ro') >= 0)
 host.call = brSavedCall
 /* 同样把 t 换回活树（fibers 被这几段重挂过），说明页那一段还接着用 t */
 fibers.clear()

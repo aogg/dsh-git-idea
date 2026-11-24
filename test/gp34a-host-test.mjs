@@ -52,7 +52,7 @@ const isGitRun = (cmd) => (cmd.indexOf('printf %s ') >= 0 && cmd.indexOf(' >> ')
 const R = '/tmp/gp34-repo'
 const O = '/tmp/gp34-origin'
 const F = '/tmp/gp34-fork'
-await sh(`rm -rf ${R} ${O} ${F} && mkdir -p ${R} && cd ${R} && git init -q -b main && git config user.email t@t && git config user.name T && echo a > a.txt && git add -A && git commit -qm first && git clone -q --bare . ${O} && git remote add origin ${O} && git push -q -u origin main`, '/tmp')
+await sh(`rm -rf ${R} ${O} ${F} && mkdir -p ${R} && cd ${R} && git init -q -b main && git config user.email t@t && git config user.name T && git config branch.autoSetupMerge true && echo a > a.txt && git add -A && git commit -qm first && git clone -q --bare . ${O} && git remote add origin ${O} && git push -q -u origin main`, '/tmp')
 const dated = (n, cmd) => `GIT_COMMITTER_DATE="2020-01-0${n}T00:00:00" GIT_AUTHOR_DATE="2020-01-0${n}T00:00:00" ${cmd}`
 await sh(`git checkout -q -b ahead-one && git push -q -u origin ahead-one && ${dated(3, 'git commit -q --allow-empty -m "ahead tip"')}`, R)
 await sh(`git checkout -q -b behind-one && git push -q -u origin behind-one && git checkout -q main && ${dated(4, 'git commit -q --allow-empty -m "main tip"')} && git push -q origin main && git checkout -q behind-one && git reset -q --hard HEAD~1`, R)
@@ -1212,6 +1212,124 @@ const viaStore = await H('git/branches')({ sessionId: 'session-not-live' })
 check('存储里那份工作区被解析出来了', viaStore != null && viaStore.ok === true && viaStore.repo === R)
 delete services.sessionPersistence
 delete services.sessions
+
+/* ── 远端分支的三条 RPC：argv 在 Host 这里成形 ──
+
+   客户端只说「要什么」，分支行右键的远端那一套发的是三条 RPC：
+     · 删除远端分支 {remote, branch} → `git push <远端> --delete <分支>`
+       （与本地 branch-delete 是两个动作：删远端是往服务器发一次 push，删了没有
+       reflog 可找回）；
+     · 新建分支… {name, at} → `git switch -c <新名字> <起点>`，起点可以是完整的
+       `<远端>/<分支>`（远端行给的就是它，按 branch.autoSetupMerge 顺手建跟踪）；
+     · 更新这个远端 {remote} → `git fetch <远端>`（不带 --all；fetchPrune 开着时
+       加 --prune，与默认款 `fetch --all --prune` 同一副规矩）。
+
+   命令文本的记账法与「提交身份」那段同一个：临时把 shellService.run 包一层，按
+   `git '` 把被测命令滤出来（配置探针不走 git）。bad-value 的那几条另有一条共同
+   要求 —— 一个字节都没动：spy 里没有新命令，答复上也没有 command 字段（command
+   是跑完之后才拼上的）。 */
+console.log('')
+console.log('=== 远端分支：push --delete / switch -c <起点> / fetch <远端> ===')
+const branchSeen = []
+const realRunBranch = shellService.run
+shellService.run = (spec) => { branchSeen.push(spec.command); return realRunBranch(spec) }
+const gitLinesOf = (list) => list.filter((c) => c.indexOf("git '") >= 0)
+const gitHitsOf = (list, re) => gitLinesOf(list).filter((c) => re.test(c))
+
+/* 删除远端分支：真的到远端（这里是一个 bare 仓库）上删掉那条分支 */
+await sh('git push -q origin main:gp34-drop', R)
+const dropBefore = await sh('git ls-remote --heads ' + O + ' refs/heads/gp34-drop', R)
+const dropMark = branchSeen.length
+const dropReply = await H('git/branch-delete-remote')({ repo: R, remote: 'origin', branch: 'gp34-drop' })
+const dropAfter = await sh('git ls-remote --heads ' + O + ' refs/heads/gp34-drop', R)
+console.log('  branch-delete-remote:', JSON.stringify({ ok: dropReply.ok, exitCode: dropReply.exitCode, command: dropReply.command }))
+check('branch-delete-remote：argv 是 push origin --delete gp34-drop（就一条命令）',
+  dropReply.ok === true && dropReply.command === 'git push origin --delete gp34-drop'
+  && gitHitsOf(branchSeen.slice(dropMark), /git 'push' 'origin' '--delete' 'gp34-drop'/).length === 1)
+check('branch-delete-remote：远端服务器上那条真的没了（ls-remote 从有到没有）',
+  dropBefore.out.trim().length > 0 && dropAfter.out.trim().length === 0)
+
+/* 两半各自清洗：远端名 / 分支名是读者那边的文字，argv 不过 shell 也切不开命令，
+   要挡的是 git 会当成选项的形状，以及 refs/remotes/<远端>/HEAD 那个符号引用。 */
+const dropBad = [
+  ['远端为空', { repo: R, remote: '', branch: 'gp34-drop' }],
+  ['远端以前导 - 开头', { repo: R, remote: '--all', branch: 'gp34-drop' }],
+  ['远端含控制字符', { repo: R, remote: 'ori\u0001gin', branch: 'gp34-drop' }],
+  ['分支为空', { repo: R, remote: 'origin', branch: '' }],
+  ['分支是 HEAD（符号引用，不是一条真分支）', { repo: R, remote: 'origin', branch: 'HEAD' }],
+]
+const dropBadMark = branchSeen.length
+for (const [label, input] of dropBad) {
+  const reply = await H('git/branch-delete-remote')(input)
+  check('branch-delete-remote 拒绝：' + label + '（bad-value，答复上没有 command = 一个字节都没动）'
+    + '（实际 ok=' + String(reply != null && reply.ok) + ' error=' + String(reply != null ? reply.error : reply)
+    + ' command=' + String(reply != null ? reply.command : undefined) + '）',
+    reply != null && reply.ok === false && reply.error === 'bad-value' && reply.command === undefined)
+}
+check('branch-delete-remote 的五条拒绝，一条 git 命令都没跑',
+  gitLinesOf(branchSeen.slice(dropBadMark)).length === 0)
+
+/* 新建分支：「新建分支…」的 at 原样进 argv（远端行给的完整 <远端>/<分支> 也走这条） */
+const createMark = branchSeen.length
+const createReply = await H('git/branch-create')({ repo: R, name: 'gp34-at', at: 'fork/fork-only' })
+console.log('  branch-create:', JSON.stringify({ ok: createReply.ok, command: createReply.command }))
+check('branch-create：起点原样进 argv（git switch -c gp34-at fork/fork-only）',
+  createReply.ok === true && createReply.command === 'git switch -c gp34-at fork/fork-only'
+  && gitHitsOf(branchSeen.slice(createMark), /git 'switch' '-c' 'gp34-at' 'fork\/fork-only'/).length === 1)
+check('branch-create：从远程跟踪分支起的新分支真的建出来并切过去了',
+  (await sh('git rev-parse --abbrev-ref HEAD', R)).out.trim() === 'gp34-at')
+/* 起点是远程跟踪分支时，git 按 branch.autoSetupMerge 的默认值顺手建跟踪 ——
+   客户端「新建分支…」标题里也是这么承诺的（远端行以 <远端>/<分支> 为起点）。
+   夹具里的 fork/fork-only 是从 fork 远端推上去再 fetch 回来的真远程跟踪引用；
+   branch.autoSetupMerge 已在建仓时钉成默认的 true，跑测试那台机器的全局配置
+   翻不动这条断言。 */
+const atUpstream = await sh("git for-each-ref --format='%(upstream:short)' refs/heads/gp34-at", R)
+console.log('  gp34-at 的上游:', JSON.stringify(atUpstream.out.trim()))
+check('branch-create：从远程跟踪分支起的新分支顺手跟踪 fork/fork-only（不是没有上游）',
+  atUpstream.code === 0 && atUpstream.out.trim() === 'fork/fork-only')
+await sh('git switch -q main', R)
+/* --orphan 是 `git switch -c <name> --orphan` 会被吞成选项的那种形状：起点写成一个
+   选项就等于读者没要过的动作，所以 at 走 cleanRefHalf 那一套（拒前导 -）。 */
+const orphanMark = branchSeen.length
+const orphanReply = await H('git/branch-create')({ repo: R, name: 'gp34-orphan', at: '--orphan' })
+check('branch-create：at=\'--orphan\' 被拒（bad-value）'
+  + '（实际 ok=' + String(orphanReply.ok) + ' error=' + String(orphanReply.error) + ' command=' + String(orphanReply.command) + '）',
+  orphanReply.ok === false && orphanReply.error === 'bad-value' && orphanReply.command === undefined)
+check('branch-create 的拒绝一个字节都没动（没跑 switch，也没建出 gp34-orphan）',
+  gitLinesOf(branchSeen.slice(orphanMark)).length === 0
+  && (await sh('git rev-parse --verify --quiet refs/heads/gp34-orphan; echo $?', R)).out.trim() === '1')
+
+/* 更新这个远端：remote 变体只抓那一个远端（不带 --all），prune 跟着配置走 */
+await H('git/config-save')({ config: { fetchPrune: true } })
+const fetchPruneMark = branchSeen.length
+const fetchPruneReply = await H('git/fetch')({ repo: R, remote: 'origin' })
+check('fetch：remote 变体是 fetch origin --prune（fetchPrune 开着，与默认款同一副规矩）'
+  + '（实际 command=' + String(fetchPruneReply.command) + ' ok=' + String(fetchPruneReply.ok) + '）',
+  fetchPruneReply.ok === true && fetchPruneReply.command === 'git fetch origin --prune'
+  && gitHitsOf(branchSeen.slice(fetchPruneMark), /git 'fetch' 'origin' '--prune'$/).length === 1)
+check('fetch：remote 变体不带 --all（别的远端一个字节都不动）',
+  gitHitsOf(branchSeen.slice(fetchPruneMark), /'--all'/).length === 0)
+await H('git/config-save')({ config: { fetchPrune: false } })
+const fetchBareMark = branchSeen.length
+const fetchBareReply = await H('git/fetch')({ repo: R, remote: 'origin' })
+check('fetch：fetchPrune 关掉就是裸的 fetch origin（一个字都不多加）'
+  + '（实际 command=' + String(fetchBareReply.command) + ' ok=' + String(fetchBareReply.ok) + '）',
+  fetchBareReply.ok === true && fetchBareReply.command === 'git fetch origin'
+  && gitHitsOf(branchSeen.slice(fetchBareMark), /git 'fetch' 'origin'$/).length === 1)
+/* 还原成默认（true），别把开关状态留给下一次运行 —— 配置落在 /tmp/gp34a-home 里。 */
+await H('git/config-save')({ config: { fetchPrune: true } })
+const fetchConflictMark = branchSeen.length
+const fetchConflict = await H('git/fetch')({ repo: R, remote: 'origin', unshallow: true })
+check('fetch：「只更新一个远端」与「取全量历史」同时给被拒（bad-value —— 一次只能做一件）'
+  + '（实际 ok=' + String(fetchConflict.ok) + ' error=' + String(fetchConflict.error) + ' command=' + String(fetchConflict.command) + '）',
+  fetchConflict.ok === false && fetchConflict.error === 'bad-value' && fetchConflict.command === undefined)
+const fetchBadRemote = await H('git/fetch')({ repo: R, remote: '-all' })
+check('fetch：远端名以前导 - 开头同样被拒（bad-value）'
+  + '（实际 ok=' + String(fetchBadRemote.ok) + ' error=' + String(fetchBadRemote.error) + '）',
+  fetchBadRemote.ok === false && fetchBadRemote.error === 'bad-value' && fetchBadRemote.command === undefined)
+check('fetch 的两条拒绝一个 git 命令都没跑',
+  gitLinesOf(branchSeen.slice(fetchConflictMark)).length === 0)
+shellService.run = realRunBranch
 
 /* 前面任何一条 ✗ 都要反映到退出码上 */
 if (failedChecks > 0) {

@@ -411,12 +411,14 @@
                 onDoubleClick: function () { props.onSelect(selOf(name)); props.onPickBranch(opts.repo, name) },
                 /* 右键：分支行的上下文菜单（复制分支名称 / 删除分支）。HEAD 组的行
                    也是分支行 —— 它就是当前分支，菜单里的删除项由面板按名字置灰；
-                   末位 true 告诉菜单「这一行是当前分支」：签出项由它置灰（多选分组
-                   里 currentName 是生效仓库的，认不得别的仓库的当前分支）。 */
+                   倒数第二位 true 告诉菜单「这一行是当前分支」：签出项由它置灰（多选
+                   分组里 currentName 是生效仓库的，认不得别的仓库的当前分支）。末位
+                   是远端名，本地/HEAD 行没有远端，递空串 —— 菜单按它决定是本地那一
+                   套还是远端那一套（远端行的名字是 origin/x，要拆成远端与分支两半）。 */
                 onContextMenu: function (event) {
                   event.preventDefault()
                   event.stopPropagation()
-                  props.onBranchContext(name, 'head', opts.repo, event, true)
+                  props.onBranchContext(name, 'head', opts.repo, event, true, '')
                 },
               },
                 h('span', { className: 'dsh-git-tw' }, '★'),
@@ -434,13 +436,20 @@
           }
         }
 
-        const section = function (title, key, entries) {
+        /* remoteName：这一组是哪个远端的分支（本地组递空串）。菜单要靠它把行上的
+           完整名字拆成「远端 + 分支」两半 —— 删除远端分支发给 Host 的就是这两半，
+           它们各自单独校验（git/branch-delete-remote）；只在客户端按名字切一刀的
+           话，远端名里带 / 的那种形状两边会各切各的。多远端的同名分支（origin/x
+           与 github/x）因此不会串：每一组自己的 remoteName 只与这一组的行配对。 */
+        const section = function (title, key, entries, remoteName) {
           const shown = matching(entries)
           rows.push(groupTitle(title, keyOf(key), needle.length === 0 ? String(entries.length) : String(shown.length)))
           if (collapsed[keyOf(key)] === true) return
-          /* 右键菜单的菜单项跟着这一组走：远程的分支只给「复制分支名称」（远端分支
-             的删除不在这一棵树的手势里），本地的才有删除。 */
+          /* 右键菜单的分类跟着这一组走：本地的行有「跟踪谁 / 重命名 / 推送」这些本地
+             才有的动作，远端的行有「更新这个远端 / 删除远端分支」这些远端才有的动作
+             （两套菜单的分项见 80-panel.js 的 ctxMenu.kind==='branch' 那一段）。 */
           const branchKind = key.indexOf('@remote:') === 0 ? 'remote' : 'local'
+          const branchRemote = branchKind === 'remote' ? text(remoteName) : ''
           /* 配置了但从未 fetch 过的远端（66-refs.js 并进来的 refs 为空的分组）也要
              有个说得通的组内：画一行灰色说明，而不是一个空组头吊着。折叠照旧收掉
              它（上面 collapsed 已经 return），搜索时也不会误伤 —— 组真的没有引用，
@@ -497,11 +506,12 @@
                 onClick: function () { props.onSelect(selOf(branchName)) },
                 onDoubleClick: function () { props.onSelect(selOf(branchName)); props.onPickBranch(opts.repo, branchName) },
                 /* 右键：与 HEAD 组的行同一个约定（50-log.js 顶部那一处），菜单项按
-                   这一组是本地还是远程收放；末位的 onHead 让「签出」在对的行上置灰。 */
+                   这一组是本地还是远程收放；倒数第二位的 onHead 让「签出」在对的行上
+                   置灰，末位把远端名递上去（本地组是空串）。 */
                 onContextMenu: function (event) {
                   event.preventDefault()
                   event.stopPropagation()
-                  props.onBranchContext(branchName, branchKind, opts.repo, event, onHead)
+                  props.onBranchContext(branchName, branchKind, opts.repo, event, onHead, branchRemote)
                 },
               },
                 h('span', { className: 'dsh-git-tw' }),
@@ -522,9 +532,12 @@
           }
         }
 
-        section('本地', '@local', one.local)
+        section('本地', '@local', one.local, '')
         for (let i = 0; i < one.remote.length; i += 1) {
-          section('远程 · ' + one.remote[i].name, '@remote:' + one.remote[i].name, one.remote[i].refs)
+          /* 远端名与组头同一个来源（one.remote[i].name）：组头写「远程 · origin」，
+             组里那些行的菜单就按 origin 拆名字 —— 多远端的同名分支各在各的组里，
+             每一组只认自己的远端名。 */
+          section('远程 · ' + one.remote[i].name, '@remote:' + one.remote[i].name, one.remote[i].refs, one.remote[i].name)
         }
       }
 

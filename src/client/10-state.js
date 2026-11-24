@@ -882,12 +882,21 @@
 
     /* ── fetch 新分支高亮账（50-log.js 分支行上的「闪一下」）──
 
-       链路只有一条：插件内的 fetch 动作成功（80-panel.js 的 runOpApply 与
-       70-branchpicker.js 的 runCardSync 两个成功回调）→ armBranchFetchBaseline 把
-       fetch 前的分支名集合钉下来 → bump 推着 git/refs 重读，答复到达时
-       settleBranchFetch 结算净新增 → 新名字进 branchHighlights → RefTree 的分支行
-       查 branchHighlightNamesOf 挂上 dsh-git-branch-new（46-css.js 的一次性淡出
-       动画）→ 定时清扫到点把集合摘掉，行回归无高亮。
+       插件内的 fetch 动作成功之后，由 armBranchFetchBaseline 把 fetch 前的分支名集合
+       钉下来 → bump 推着 git/refs 重读，答复到达时 settleBranchFetch 结算净新增 →
+       新名字进 branchHighlights → RefTree 的分支行查 branchHighlightNamesOf 挂上
+       dsh-git-branch-new（46-css.js 的一次性淡出动画）→ 定时清扫到点把集合摘掉，
+       行回归无高亮。
+
+       三个 arm 入口，全是「成功之后、refs 重读之前」：
+         · 80-panel.js 的 runOp 成功回调（顶栏 ⇣ 与它右键的取全量 / 浅取历史）：先钉
+           基线再 bump；
+         · 80-panel.js 的 ctxFetchRemote 成功回调 onOk（分支行右键「更新这个远端」）：
+           bump 之后同步 arm —— bump 只推 freshAt，那次重读要等下一次 effect 才发请求，
+           所以 arm 仍然早于它，与前者等价；
+         · 70-branchpicker.js 的 runCardSync 成功分支（chip 分支卡上的 ⇣）。
+       没有第四个入口，也没有「发请求前就 arm」的入口：失败一律不 arm，不留一份要等
+       别人来结算的陈账。
 
        三条刻意的边界，都对应「别把不是新分支的东西闪出来」：
          · 基线读不到（该仓库从未读过 refs —— 面板从没打开过、或上次读失败）时
@@ -953,11 +962,12 @@
       return names
     }
 
-    /* fetch 动作成功的那一刻调用（必须先于 bump —— bump 推的重读答复一到，
-       settle 就要拿这份基线结算）。基线取 refsTreeStored（63-storedlists.js）里
-       该仓最近一份 ok 答复：它正是「fetch 前最后已知」的那份 —— 面板与盘账同拍
-       更新，fetch 本身不改它。仓库路径为空（面板还没落到任何工作区、卡片归属不
-       了仓库）时不 arm：归属不了的账宁可不立。 */
+    /* fetch 动作的成功回调里调用：必须落在 settle 要用的那份 refs 答复被改写之前 ——
+       三个入口都早于 bump 推的那次 git/refs 重读（bump 只推 freshAt，重读要等下一次
+       effect 才发请求），所以「先钉基线再 bump」与「bump 之后同步钉」两种摆法都对。
+       基线取 refsTreeStored（63-storedlists.js）里该仓最近一份 ok 答复：它正是「fetch
+       前最后已知」的那份 —— 面板与盘账同拍更新，fetch 本身不改它。仓库路径为空
+       （面板还没落到任何工作区、卡片归属不了仓库）时不 arm：归属不了的账宁可不立。 */
     function armBranchFetchBaseline(repo) {
       const key = text(repo)
       if (key.length === 0) return

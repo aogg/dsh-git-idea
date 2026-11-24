@@ -662,7 +662,7 @@ async function netConfig() {
 
 onRpc('git/fetch', async function (input) {
   const config = await netConfig()
-  /* ── 三个变体，同一条命令 ──
+  /* ── 四个变体，同一条命令 ──
 
      左键 ⇣ 一直是 `fetch --all`（开了 fetchPrune 再加 --prune）。浅克隆仓库还需要
      另外两条 git 自己才有的动作，它们是 ⇣ 右键菜单的两项（客户端只说「要什么」，
@@ -672,19 +672,51 @@ onRpc('git/fetch', async function (input) {
          边界补齐，本地从此有全部历史。实测（--depth=1 克隆的仓库）一条命令就从
          rev-list --count 2 涨到 277，并清空 shallow 文件。
        · depth === N（浅取近 N 条）→ `fetch --all --depth=N`：把深度改写成 N。
+       · remote === <远端>（分支行右键「更新这个远端」）→ `fetch <远端>`：只抓这一个
+         远端的引用，**不带 --all**（别的远端一个字节都不动）—— 分支树的远端分组是有
+         主语的（「远程 · origin」），读者右键的就是那个主语。prune 跟着同一个配置走：
+         fetchPrune 为 true 时加 --prune，与默认款同一副规矩。
        · 都没有（默认）→ 原样，一个字不改。
 
      --unshallow 与 --depth 互斥（git 自己会拒绝），两个都给时以 unshallow 为准：
      读者点的是「取全量」，那才是意图。depth 只认正整数，其余一律拒绝 —— 不把
      一个来路不明的数喂进 argv（这里是数组，切不开命令，但 git 会把 --depth=0 当
-     合法值并做出读者没要的事）。 */
+     合法值并做出读者没要的事）。
+
+     remote 与 unshallow / depth 同时给时**直接拒绝**（而不是以 remote 为准）：前者
+     只抓一个远端的引用，后两者改的是整个仓库的历史深度，两件事凑不进一条 git 命令；
+     悄悄丢掉一半会让读者以为两件都做了（比如以为历史补全了、其实只更新了一个远端）。
+     人话把「一次只能做一件」说出来，客户端按两个独立入口分别发，正常情况下撞不上。
+     remote 的形状用 cleanRefHalf 那一套（trim、拒控制字符、拒前导 -、超长截断到 300
+     —— 截断不是拒绝）：argv 是数组、不过 shell，切不开命令，要挡的是 git 会把 `-x`
+     当成选项的那种形状。 */
   const prune = config.fetchPrune === true
   const unshallow = input != null && input.unshallow === true
+  const wantsRemote = input != null && input.remote !== undefined && input.remote !== null
+  const wantsDepth = input != null && input.depth !== undefined && input.depth !== null
+  if (wantsRemote) {
+    const remote = cleanRefHalf(input.remote)
+    if (remote === null || remote.length === 0) {
+      return {
+        ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', exitCode: null,
+        stderr: '要更新哪个远端？远端名不能为空、不能以 - 开头、不能含控制字符',
+      }
+    }
+    if (unshallow || wantsDepth) {
+      return {
+        ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', exitCode: null,
+        stderr: '「只更新一个远端」与「取全量历史 / 浅取近 N 条」不能同时给 —— 前者只抓一个远端的引用，'
+          + '后两者改的是整个仓库的历史深度，一次只能做一件',
+      }
+    }
+    return panelMutate(input, prune ? ['fetch', remote, '--prune'] : ['fetch', remote],
+      { net: true, spawn: NET_SPAWN, desc: '取回' })
+  }
   if (unshallow) {
     return panelMutate(input, prune ? ['fetch', '--all', '--unshallow', '--prune'] : ['fetch', '--all', '--unshallow'],
       { net: true, spawn: NET_SPAWN, desc: '取全量历史' })
   }
-  if (input != null && input.depth !== undefined && input.depth !== null) {
+  if (wantsDepth) {
     const depth = typeof input.depth === 'number' ? input.depth : NaN
     if (!isFinite(depth) || depth < 1 || Math.floor(depth) !== depth || depth > 1000000) {
       return { ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', stderr: '浅取的深度要是一个正整数（1..1000000）', exitCode: null }
@@ -1025,10 +1057,27 @@ onRpc('git/sequence', function (input) {
   return { ok: false, error: op + ' does not support ' + action }
 })
 
+/* 新建分支（客户端分支行右键「新建分支…」与分支切换器底部那一项）：{name, at?}
+   → git switch -c <name> [at]。at 是起点，分支行右键给的是那一行的完整名字 ——
+   本地分支名，或者远端行的 <远端>/<分支>（git switch -c 从远程跟踪分支起新分支时，
+   按 git 默认的 branch.autoSetupMerge = true 会顺手把上游设成它，不需要再跑一次
+   --track）。
+   at 的清洗走 cleanRefHalf 那一套（trim、拒控制字符、拒前导 -、超长截断到 300 ——
+   截断不是拒绝）：argv 是数组、不过 shell、切不开命令，要挡的是 git 自己会误读的形状
+   —— 一个以 - 开头的 at 会被 `git switch -c <name>` 当成选项吞掉（--orphan 之类），
+   那就变成了读者没要的动作。空串照旧走「不带起点」那条路（输入框没填起点就是这个
+   意思），非法一律 bad-value + 人话，一个字节都不动。 */
 onRpc('git/branch-create', function (input) {
   const name = input != null && isStr(input.name) ? input.name.trim() : ''
   if (name.length === 0) return { ok: false, error: 'a branch name is required' }
-  const at = input != null && isStr(input.at) ? input.at.trim() : ''
+  const rawAt = input != null && isStr(input.at) ? input.at : ''
+  const at = rawAt.trim().length === 0 ? '' : cleanRefHalf(rawAt)
+  if (at === null) {
+    return {
+      ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', exitCode: null,
+      stderr: '分支起点不合法：不能以 - 开头、不能含控制字符（要的是分支名或提交 hash，例如 origin/feature）',
+    }
+  }
   if (at.length > 0) return panelMutate(input, ['switch', '-c', name, at], { desc: '新建分支' })
   return panelMutate(input, ['switch', '-c', name], { desc: '新建分支' })
 })
@@ -1059,6 +1108,43 @@ onRpc('git/branch-delete', function (input) {
   if (name.length === 0) return { ok: false, error: 'a branch name is required' }
   const force = input != null && input.force === true
   return panelMutate(input, ['branch', force ? '-D' : '-d', name], { desc: '删除分支' })
+})
+
+/* 删除**远端**分支（客户端分支行右键「删除远端分支…」，两段式确认的第二段发的就是
+   这一条）：{sessionId, repo?, remote, branch} → `git push <remote> --delete <branch>`。
+   与本地 branch-delete 是两个动作，没有合并成一条：删本地分支是 git branch -d（本地
+   就有 reflog 可找回），删远端分支是往服务器发一次 push（删了就没了）；参数形状也
+   不同（远端 + 分支两半，而不是一个完整名字），混在一个 RPC 里只会让「删的是哪一边」
+   变成读代码才看得出来的事。
+
+   两半各自清洗，都用 cleanRefHalf（trim、拒控制字符、拒前导 -、超长截断到 300 ——
+   截断不是拒绝；与 branch-upstream 的 remote/upstream 同一条规矩）：argv 是数组、
+   不过 shell，切不开命令，要挡的是 git 会当成选项的形状。branch 另外拒 'HEAD'：
+   refs/remotes/<remote>/HEAD 是符号引用，不是一条真分支，`push --delete HEAD` 在
+   有些 git 版本上会被解析成别的意思（等于让读者删掉一条他没指名的分支）。非法一律
+   bad-value + 人话，一个字节都不动。
+
+   走 panelMutate（与 branch-delete / branch-create 同一条变更路）：进「命令」页
+   （desc「删除远端分支」）、整仓读缓存失效（这一次 push 也会顺手更新本地的
+   refs/remotes/<remote>/<branch>，分支树上的那一行随即消失）、noGit / sandboxDenied
+   旗标照旧。网络动作用 net + NET_SPAWN，与 fetch / push 那几条同一档超时。 */
+onRpc('git/branch-delete-remote', function (input) {
+  const remote = cleanRefHalf(input != null ? input.remote : '')
+  if (remote === null || remote.length === 0) {
+    return {
+      ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', exitCode: null,
+      stderr: '要删哪个远端上的分支？远端名不能为空、不能以 - 开头、不能含控制字符',
+    }
+  }
+  const branch = cleanRefHalf(input != null ? input.branch : '')
+  if (branch === null || branch.length === 0 || branch === 'HEAD') {
+    return {
+      ok: false, error: 'bad-value', repo: repoFrom(input, null), stdout: '', exitCode: null,
+      stderr: '要删除的远端分支名不合法：不能为空、不能以 - 开头、不能含控制字符，也不能是 HEAD（那是符号引用，不是一条分支）',
+    }
+  }
+  return panelMutate(input, ['push', remote, '--delete', branch],
+    { net: true, spawn: NET_SPAWN, desc: '删除远端分支' })
 })
 
 /* 修改一个本地分支跟踪的远端分支（78-actions.js 的 branchUpstreamRun）：客户端分支

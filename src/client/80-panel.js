@@ -3318,7 +3318,10 @@
              里该仓最近一份 ok 答复 —— 此刻它还是 fetch 前的样子；bump 一推，refs effect
              的重读答复一到，settleBranchFetch（10-state.js）就拿它结算净新增的分支并
              让分支树闪一下。顶栏 ⇣ 与它的右键两件（unshallow / 浅取）都汇在 runOp 的
-             这一个成功回调里，arm 也只挂这一处。 */
+             这一个成功回调里。这不是唯一的 arm 口：插件内另两个 fetch 入口各自在自己
+             的成功回调里 arm（本文件 ctxFetchRemote 的 onOk、70-branchpicker.js
+             runCardSync 的成功分支），三处都是「成功之后、refs 重读之前」，没有一处是
+             发请求前就 arm。 */
           if (method === 'git/fetch') armBranchFetchBaseline(appliedRepo)
           bump()
         }, function (failure) {
@@ -4299,12 +4302,27 @@
 
       /* head（可选）：右键的这行是不是它所在仓库的当前分支。HEAD 组的行天然是，
          「本地」组里由树按各仓库自己的 current 认（多选分组里生效仓库的 currentName
-         认不得别的仓库的当前分支）—— 签出项的置灰认它，不认名字巧不巧相同。 */
-      const openBranchMenu = function (name, kind, repo, event, head) {
+         认不得别的仓库的当前分支）—— 签出项的置灰认它，不认名字巧不巧相同。
+         remoteName（可选）：右键的这行属于哪个远端（本地 / HEAD 行的树递空串）。远端
+         行的 name 是完整的 <远端>/<分支>，菜单要发给 Host 的是拆开的两半（删除远端分
+         支的 git push <远端> --delete <分支>、更新远端只要那个远端名），所以在这里
+         拆一次存进 ctxMenu：两个动作读的是同一份拆法，不会各拆各的。拆法只认**第一
+         段** —— 与 Host 66-refs.js 的 readRefs 把 refs/remotes 下第一个 / 之前当作远
+         端名同一个口径（远端名里带 / 的情形 git 自己就分不清，不在这里发明第二套）。
+         远端行不可能是当前分支：head 一律按 false 记 —— 本地真有一条叫 origin/x 的
+         分支时，树按名字算出来的 onHead 会让「合并到当前分支」在远端行上置灰，说的
+         是「已经在这个分支上」，那是假话。 */
+      const openBranchMenu = function (name, kind, repo, event, head, remoteName) {
+        const remote = kind === 'remote' ? text(remoteName) : ''
+        const written = text(name)
+        const remoteBranch = remote.length > 0 && written.indexOf(remote + '/') === 0
+          ? written.slice(remote.length + 1)
+          : ''
         setCtxArm('')
         setCtxForce('')
         setCtxMenu({
-          kind: 'branch', name: name, remote: kind === 'remote', head: head === true, repo: text(repo),
+          kind: 'branch', name: name, remote: kind === 'remote', head: kind !== 'remote' && head === true,
+          remoteName: remote, remoteBranch: remoteBranch, repo: text(repo),
           x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
           y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
         })
@@ -4377,6 +4395,67 @@
             }
             setError(detail)
           })
+      }
+
+      /* ── 远端分支的删除（右键「删除远端分支…」）──
+
+         与本地删除一样两段式：第一次点只武装，第二次点才发 RPC。武装键串把仓库 +
+         远端 + 分支三件一起写进去，理由和文件行那条是同一条（openFileMenu 的注释）：
+         ctxArm 只有一格，如果键里只有分支名，origin/x 与 github/x（或仓库 A 的 x 与
+         仓库 B 的 x）会互相命中 —— 换一行右键时上一次的武装替这一行生效，那一下删掉
+         的是一条读者没确认过的远端分支。远端分支删了没有 reflog 可找回，这个误命中
+         是不可逆的。仓库按 ctxBranchRemove 同一个算法解析（右键那一行的仓库优先，
+         空串落回生效仓库），键串里就不留「空仓库 = 生效仓库」这种会随切仓库漂的值。 */
+      const remoteDelKeyOf = function (menu) {
+        if (menu == null || menu.kind !== 'branch' || menu.remote !== true) return ''
+        const repo = text(menu.repo).length > 0 ? text(menu.repo) : appliedRepo
+        return 'rdel:' + repo + '\u001f' + text(menu.remoteName) + '/' + text(menu.remoteBranch)
+      }
+
+      /* 第二段：真删。成功后关菜单、提示条说清删的是远端服务器上的哪一条（别人的
+         跟踪会失效这件事也得说出来 —— 本地提示条是这条改动唯一会被人读到的地方）；
+         失败保留菜单 —— 与本地删除同一规矩，错误条在菜单底下能看见，读者可以就地
+         再点一次或者关掉菜单去查远端。 */
+      const ctxBranchRemoveRemote = function (remote, branch) {
+        if (ctxBusy === true || busy === true) return
+        setCtxBusy(true)
+        const scope = ctxMenu != null && text(ctxMenu.repo).length > 0 ? base(ctxMenu.repo) : base(appliedRepo)
+        rpc('git/branch-delete-remote', Object.assign({}, scope, { remote: remote, branch: branch }), '删除远端分支失败')
+          .then(function () {
+            setCtxBusy(false)
+            bump()
+            setCtxArm('')
+            setCtxForce('')
+            setOkNote('已删除远端分支 ' + remote + '/' + branch
+              + '（远端服务器上那条已经没了，别人基于它的跟踪会失效）')
+            setCtxMenu(null)
+          }, function (failure) {
+            setCtxBusy(false)
+            bump()
+            setError(failureText(failure))
+          })
+      }
+
+      /* ── 分支行右键「更新这个远端」（只 fetch 那一个远端，不带 --all）──
+
+         走 ctxRun 与其它分支行动作同一条路（busy 保护、失败落错误条、成功 bump 刷新），
+         fetch 前的分支名基线（armBranchFetchBaseline）挂在 ctxRun 的成功回调 onOk 里：
+         只有这次 fetch 真成功才立基线，失败不留陈账 —— 与「只有 git/fetch 成功才 arm」
+         那条边界（10-state.js 的账注释）口径一致。
+         「成功之后」仍然赶在 refs 重读之前 —— onOk 在 bump() 之后同步执行，而 bump 只
+         推 freshAt（一次 setState），那次 git/refs 重读要等下一次 effect 才发请求；基线
+         读的是 refsTreeStored 里该仓最近一份 ok 答复，此刻还是 fetch 前的样子，settle
+         拿它比出净新增才有东西可闪。与顶栏 runOp 的「先钉基线再 bump」是同一个意图的
+         两种摆法，次序等价（这里不能挪到 bump 之前：ctxRun 的 bump 在 onOk 之前，不
+         为这一次 fetch 改 ctxRun 的时序，免得影响别的分支行动作）。
+         目标仓库是右键那一行自己的仓库（与 ctxBranchRemove 同一个算法），多选分组
+         里别的仓库的远端也照样只动它自己的那一份引用。 */
+      const ctxFetchRemote = function (remote, repo) {
+        if (busy === true || ctxBusy === true) return
+        ctxRun('git/fetch', { remote: remote }, repo, '更新远端失败', function () {
+          armBranchFetchBaseline(text(repo).length > 0 ? text(repo) : appliedRepo)
+          setOkNote('已更新远端 ' + remote + '（只抓了这一个远端）')
+        })
       }
 
       /* ── 修改跟踪分支 ──
@@ -6639,6 +6718,10 @@
         }
         return ''
       })()
+      /* ── 远端行「删除远端分支…」的武装键（分支行菜单用，算在这里是因为每次渲染
+         都要算一遍：kind 不是分支行就是空串，两个远端/两个仓库的同名分支因此不会
+         互相命中，见 remoteDelKeyOf 上面的注释）。 ── */
+      const ctxRemoteDelKey = remoteDelKeyOf(ctxMenu)
       /* ── 顶栏 ↑ 的右键菜单内容（kind === 'push'）──
 
          左键已经直接推，右键把「怎么推」的三个变体摆在光标处：直接推送与左键同一条
@@ -6903,11 +6986,21 @@
 
            本地（含 HEAD 组的行）：签出 → 新建分支… → 拉取 → 变基 → 推送 →
            合并到当前分支 → 合并到当前分支（--no-ff）→ 重命名分支… → 分隔线 →
-           复制分支名称 → 修改跟踪分支… → 分隔线 → 删除分支。远程行只有签出与复制 ——
-           远程分支没有「跟踪谁 / 重命名」这些本地才有的事；它的「签出」是 DWIM 的
-           显式形（git/checkout 的 asNewLocal）：建同名本地分支并建立跟踪。签出的
-           置灰认 ctxMenu.head（这一行是不是它所在仓库的当前分支 —— 多选分组里
-           生效仓库的 currentName 认不得别的仓库的当前分支）。 */
+           复制分支名称 → 修改跟踪分支… → 分隔线 → 删除分支。
+           远程行：签出（检出为本地分支）→ 新建分支… → 更新这个远端 → 分隔线 →
+           合并到当前分支 → 合并到当前分支（--no-ff）→ 变基 → 分隔线 → 复制分支名称 →
+           分隔线 → 删除远端分支…。
+           两套按行收放（`ctxMenu.remote === true ? null : …` 都是本地才有的项）：推送、
+           拉取、重命名分支、修改跟踪分支是本地分支才有的概念（远端分支没有「跟踪谁 /
+           重命名」）；更新这个远端与删除远端分支反过来只在远端行上有意义。
+           「新建分支…」两行都有：本地行以该分支为起点，远端行以完整的 <远端>/<分支>
+           为起点，Host 的 git switch -c <新名> <起点> 按 git 默认的
+           branch.autoSetupMerge 会顺手建好跟踪。远程行的「签出」是 DWIM 的显式形
+           （git/checkout 的 asNewLocal）：建同名本地分支并建立跟踪。签出的置灰认
+           ctxMenu.head（这一行是不是它所在仓库的当前分支 —— 多选分组里生效仓库的
+           currentName 认不得别的仓库的当前分支；远端行的 head 恒为 false，见
+           openBranchMenu）。合并/变基发给 Host 的 target 是行上的完整名字 <远端>/<分支>
+           —— git 自己就认得它，不另造一套写法。 */
         ctxMenu.remote === true
           ? h('button', {
               key: 'checkout', type: 'button', className: 'dsh-git-menu-item',
@@ -6932,9 +7025,16 @@
                 ctxCheckout(ctxMenu.name, ctxMenu.repo)
               },
             }, '签出'),
-        ctxMenu.remote === true ? null : h('button', {
+        /* 新建分支（两行的行都有）：本地行以该分支为起点；远端行以完整的
+           <远端>/<分支> 为起点（prompt.at 钉着行上的全名），Host 的
+           git switch -c <新名> <起点> 按 git 默认的 branch.autoSetupMerge 会顺手把
+           跟踪建好 —— 标题里说出来，免得读者以为还得再点一次「修改跟踪分支…」。 */
+        h('button', {
           key: 'newat', type: 'button', className: 'dsh-git-menu-item',
-          title: '以 ' + ctxMenu.name + ' 为起点新建分支并切过去',
+          title: ctxMenu.remote === true
+            ? '以 ' + ctxMenu.name + ' 为起点新建分支并切过去（git switch -c <新分支> '
+              + ctxMenu.name + '；按 git 默认的 branch.autoSetupMerge，从远程跟踪分支起的新分支会顺便跟踪它）'
+            : '以 ' + ctxMenu.name + ' 为起点新建分支并切过去',
           disabled: busy === true,
           onClick: function (event) {
             stopEvent(event)
@@ -6942,6 +7042,28 @@
             setPrompt({ kind: 'branch-at', value: '', at: ctxMenu.name, repo: ctxMenu.repo })
           },
         }, '新建分支…'),
+        /* 更新这个远端（远端行）：只 fetch 右键这一行的那个远端，不带 --all ——
+           远端分组是有主语的（「远程 · origin」这一组），读者右键的就是那个主语；
+           多个远端时逐个更新是读者的另一种手势（顶栏 ⇣ 那条）。prune 跟着配置走
+           （Host 的 git/fetch 在 remote 变体里也认 fetchPrune，与默认款同一副规矩），
+           所以标题把「可能加 --prune」说清，而不是写死一个 argv。 */
+        ctxMenu.remote === true ? h('button', {
+          key: 'fetchremote', type: 'button', className: 'dsh-git-menu-item',
+          title: 'git fetch ' + ctxMenu.remoteName + '：只更新「远程 · ' + ctxMenu.remoteName
+            + '」这一组（不带 --all，别的远端一个字节都不动；配置里「fetch 时删掉远端已经删了的远程分支」'
+            + '开着时再加 --prune）',
+          disabled: busy === true,
+          onClick: function (event) {
+            stopEvent(event)
+            setCtxMenu(null)
+            ctxFetchRemote(ctxMenu.remoteName, ctxMenu.repo)
+          },
+        }, '更新这个远端') : null,
+        /* 远端行的动作组到此为止：「更新」是往远端要东西，下面「合并 / 变基」是把
+           远端那份往当前分支上落 —— 两件事中间的这条线让读者先停一下（PhpStorm 的
+           远端菜单也是这么分栏的）。本地行这一段没有这条线（它上面接着的是拉取/推送，
+           同属同步组）。 */
+        ctxMenu.remote === true ? h('div', { key: 'sepremote', className: 'dsh-git-menu-sep' }) : null,
         /* 拉取（本地行）：当前分支 = 跟自己的上游拉取并合并（普通 pull，与 ↓ 同义）；
             别的分支 = 把它快进(fast-forward)到它的上游 —— HEAD 不动、工作区不切，
             Host 走 `git fetch <上游>:<分支>`（不带 +，非快进 git 自己拒绝）。 */
@@ -7015,11 +7137,13 @@
               ctxPush(ctxMenu.name, ctxMenu.repo)
             },
           }, '显示待推送列表')),
-        /* 合并到当前分支（本地行）：把右键的这个分支合入当前分支。快进与否由 git
+        /* 合并到当前分支（两种行都有）：把右键的这个分支合入当前分支。快进与否由 git
             按默认规矩定；--no-ff 款总是造一条合并提交 —— 分叉在图上一眼看得出来
             处，代价是多一条提交，两个决定都摆出来让读者挑。已站在这个分支上时
-            两款一起禁用 —— 合并自己是空操作，不是「成功」。 */
-        ctxMenu.remote === true ? null : h('button', {
+            两款一起禁用 —— 合并自己是空操作，不是「成功」。远端行的目标就是行上的
+            完整名字 <远端>/<分支>，git merge 本来就这么写；远端行 head 恒为 false
+            （见 openBranchMenu），所以这里那一句「已经在这个分支上」不会误报。 */
+        h('button', {
           key: 'merge', type: 'button', className: 'dsh-git-menu-item',
           title: ctxMenu.head === true
             ? '已经在这个分支上'
@@ -7032,7 +7156,7 @@
             ctxRun('git/sequence', { op: 'merge', action: 'start', targets: [ctxMenu.name] }, ctxMenu.repo, '合并失败')
           },
         }, '合并到当前分支'),
-        ctxMenu.remote === true ? null : h('button', {
+        h('button', {
           key: 'mergenoff', type: 'button', className: 'dsh-git-menu-item',
           title: ctxMenu.head === true
             ? '已经在这个分支上'
@@ -7045,6 +7169,22 @@
             ctxRun('git/sequence', { op: 'merge', action: 'start', noFf: true, targets: [ctxMenu.name] }, ctxMenu.repo, '合并失败')
           },
         }, '合并到当前分支（--no-ff）'),
+        /* 变基（远端行）：与本地行的变基同语义 —— 把当前分支变基到远端这一条上
+            （git rebase <远端>/<分支>，写提交，走 git/sequence，冲突横幅那排
+            继续/跳过/中止 直接可用）。位置跟着远端那套分栏走（合并两款之后），
+           本地行的变基仍在动作组里（上面那一项），两处各说各的位置、都用「变基」
+           这个字 —— 读者认的是字，不是下标。 */
+        ctxMenu.remote === true ? h('button', {
+          key: 'rebaseremote', type: 'button', className: 'dsh-git-menu-item',
+          title: 'git rebase ' + ctxMenu.name + '：把当前分支的提交摘下来，重放到这个远端分支之后'
+            + '（冲突时横幅接管）',
+          disabled: busy === true,
+          onClick: function (event) {
+            stopEvent(event)
+            setCtxMenu(null)
+            ctxRun('git/sequence', { op: 'rebase', action: 'start', targets: [ctxMenu.name] }, ctxMenu.repo, '变基失败')
+          },
+        }, '变基') : null,
         ctxMenu.remote === true ? null : h('button', {
           key: 'rename', type: 'button', className: 'dsh-git-menu-item',
           title: 'git branch -m ' + ctxMenu.name + ' <新名字>'
@@ -7083,8 +7223,31 @@
             setUpstreamPick({ name: ctxMenu.name, repo: ctxMenu.repo })
           },
         }, '修改跟踪分支…'),
-        ctxMenu.remote === true ? null : h('div', { key: 'sep2', className: 'dsh-git-menu-sep' }),
-        ctxMenu.remote === true ? null
+        /* 删除前的分隔线：本地行（删除分支）与远端行（删除远端分支…）都要，
+           所以不再按行收放 —— 两套菜单的末段都是「破坏性动作单独一栏」这个形状。 */
+        h('div', { key: 'sep2', className: 'dsh-git-menu-sep' }),
+        /* 删除远端分支（远端行）：两段式确认的第一段（第一次点只武装），键串是
+           ctxRemoteDelKey（仓库 + 远端 + 分支，见 remoteDelKeyOf 上面的注释）。
+           标题写清楚三件事：真的要执行的 argv、删的是**远端服务器**上的那条、
+           别人基于它的跟踪会失效 —— 这一项与本地删除最容易被混起来，读者以为
+           只是删掉本地那个 refs/remotes 记录的时候，实际删掉的是同事还在用的分支。 */
+        ctxMenu.remote === true
+          ? (ctxRemoteDelKey.length > 0 && ctxArm === ctxRemoteDelKey
+              ? h('button', {
+                  key: 'rdel', type: 'button', className: 'dsh-git-menu-item dsh-git-menu-danger',
+                  title: 'git push ' + ctxMenu.remoteName + ' --delete ' + ctxMenu.remoteBranch
+                    + ' —— 删掉远端服务器上的这条分支（删了就找不回；别人基于它的跟踪会失效）',
+                  disabled: ctxBusy === true || busy === true,
+                  onClick: function (event) { stopEvent(event); ctxBranchRemoveRemote(ctxMenu.remoteName, ctxMenu.remoteBranch) },
+                }, '确认删除远端 ' + ctxMenu.remoteName + '/' + ctxMenu.remoteBranch)
+              : h('button', {
+                  key: 'rdel', type: 'button', className: 'dsh-git-menu-item',
+                  title: 'git push ' + ctxMenu.remoteName + ' --delete ' + ctxMenu.remoteBranch
+                    + '：删的是远端服务器上的那条分支，不是本地那份记录 —— 别人基于它的跟踪会失效，'
+                    + '删了没有 reflog 可找回（再点一次确认）',
+                  disabled: ctxBusy === true || busy === true,
+                  onClick: function (event) { stopEvent(event); setCtxArm(ctxRemoteDelKey); setCtxForce('') },
+                }, '删除远端分支…'))
           : ctxForce === ctxMenu.name
             ? h('button', {
                 key: 'force', type: 'button',
