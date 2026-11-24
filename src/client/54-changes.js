@@ -707,10 +707,74 @@
          把勾选变成索引改动的显式入口之一。「还原」是破坏性的，两段式确认 ——
          arm 键的构成见 ChangesPane 开头那个 useState 的注释。「暂存」收进 stash，
          非破坏，单击即可。 */
+      /* ── 一片只算一项 ──
+
+         勾选账里目录键与叶子键可能同时存在（组头整选一组、或先勾了叶子再整组全选）：
+         目录的 pathspec 已经盖住那片叶子，两个都列出来只会让「已勾选 N 项」与
+         提交栏的「勾选 N 项」各说各的数。工具条与提交栏因此共用这一条去重。 */
+      const dropCoveredByDirs = function (items, pathOf) {
+        const out = []
+        for (let i = 0; i < items.length; i += 1) {
+          const path = pathOf(items[i])
+          let covered = false
+          for (let k = 0; k < items.length; k += 1) {
+            if (k === i) continue
+            const dir = pathOf(items[k])
+            if (dir.slice(-1) !== '/' || dir.length >= path.length) continue
+            if (path.indexOf(dir) === 0) { covered = true; break }
+          }
+          if (covered !== true) out.push(items[i])
+        }
+        return out
+      }
+      /* 展开清单里有没有这一条：host 的 git/untracked 回裸字符串数组，这里也认
+         对象形状（{path}），与 entryPath 同一套宽容 —— 两种答复都不能让叶子「看
+         得见却认不出来」。 */
+      const listedHas = function (list, path) {
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i]
+          const inside = typeof item === 'string' ? item : text(item != null ? item.path : '')
+          if (inside === path) return true
+        }
+        return false
+      }
       const pickedOf = function (scope, entries) {
         const picked = []
-        for (let i = 0; i < entries.length; i += 1) if (scope.checked[text(entries[i].path)] === true) picked.push(entries[i])
-        return picked
+        const seen = {}
+        /* 组里的未跟踪目录条目：它们底下的叶子没有 change 条目（git 只折成一条
+           尾斜杠的目录），账本里却可能有 —— 那片账就是这里要摊回来的东西。 */
+        const dirs = []
+        for (let i = 0; i < entries.length; i += 1) {
+          const path = text(entries[i].path)
+          if (path.slice(-1) === '/') dirs.push(path)
+        }
+        for (let i = 0; i < entries.length; i += 1) {
+          const path = text(entries[i].path)
+          if (scope.checked[path] !== true || seen[path] === true) continue
+          seen[path] = true
+          picked.push(entries[i])
+        }
+        /* 展开出来的叶子只在勾选账本里：摊成合成条目（形状与 80-panel 的
+           pickedPaths 认的字段一致 —— 三个按钮都只读 path）才喂得动 onSetStaged /
+           onRevert / onStash。只认这一组自己那条未跟踪目录的叶子，账本里别的键
+           （别的组、别的仓库、刷新后残留的）一概不进。 */
+        for (const path in scope.checked) {
+          if (Object.prototype.hasOwnProperty.call(scope.checked, path) !== true) continue
+          if (scope.checked[path] !== true || seen[path] === true || path.length === 0) continue
+          let dir = null
+          for (let i = 0; i < dirs.length; i += 1) {
+            if (path.length > dirs[i].length && path.indexOf(dirs[i]) === 0) { dir = dirs[i]; break }
+          }
+          if (dir === null) continue
+          /* 叶子不在了就 discard：展开清单是这一片「现在有什么」的唯一证据（清单里
+             没有它 → pathspec 匹配不上，`git add` 会把整次操作打回）。清单没有也按
+             丢弃算 —— 勾叶子本来就只能发生在展开之后。 */
+          const listed = scope.untrackedFiles == null ? undefined : scope.untrackedFiles[dir]
+          if (!Array.isArray(listed) || listedHas(listed, path) !== true) continue
+          seen[path] = true
+          picked.push({ path: path, untracked: true, workCode: '??', staged: false, displayCode: '?' })
+        }
+        return dropCoveredByDirs(picked, function (entry) { return text(entry.path) })
       }
       const addTools = function (scope, entries, key, addLabel, addDesc) {
         const picked = pickedOf(scope, entries)
@@ -912,30 +976,106 @@
         + (allKind.dirs > 0 ? '；目录要展开才知道里面有多少文件' : '')
       /* ── 生效仓库的勾选账 ──
 
-         提交栏永远属于生效仓库（上面的注释），勾选自然也只算它那份。键有两种形状：
-         单仓库视图的不带前缀，多仓库分组的带仓库前缀 —— 按路径两种都查（组键优先，
-         其实两处不会同时记同一条）。checkedUnstagedPaths 是提交按钮要的清单：勾选
-         中尚未 staged 的路径，提交时先 `git add -- 这些路径` 再提交；已勾选且已在
-         索引里的不用 add，索引里现有的照旧进这次提交。 */
+         提交栏永远属于生效仓库（上面的注释），勾选自然也只算它那份。checkedUnstagedPaths
+         是提交按钮要的清单：勾选中尚未 staged 的路径，提交时先 `git add -- 这些路径`
+         再提交；已勾选且已在索引里的不用 add，索引里现有的照旧进这次提交。
+
+         ── 清单按勾选账本算，而不是遍历 changes 找键 ──
+
+         账本的键有两种形状：单仓库视图的不带前缀，多仓库分组的带仓库前缀（repoAbs +
+         \u001f）—— 剥掉前缀，别的仓库的键一律跳过，提交只提交生效仓库。而 changes
+         只是 git status 的条目：未跟踪目录被 git 折成**一条目录条目**（`?? .dsh/rules/`），
+         展开出来的叶子（`.dsh/rules/飞书.md`）根本不在 changes 里，只住在账本里。
+         遍历 changes 找键因此把「勾了叶子」的那次提交算成一件都没勾，客户端退化成
+         裸 commit（不带 paths、不带 stageAll），未跟踪文件一件也没进提交。
+
+         所以反过来：账本里的键逐个用「已知未暂存路径」验一遍 —— changes 里
+         staged !== true 的条目本身，加上「以某个未暂存目录条目（尾斜杠）为前缀、
+         并且在展开清单（props.untrackedFiles）里对得上」的叶子。验不中的键（换了
+         仓库、刷新后已经不存在的路径）丢掉，免得 `git add` 拿到一条匹配不上的
+         pathspec 把整次提交打回去；叶子只按前缀放行是不够的 —— 叶子文件自己没了、
+         目录条目还在时，前缀仍然对得上。 */
       const repoAbs = text(work.repo)
       const checkedBook = props.checked == null ? {} : props.checked
+      const checkedPrefix = repoAbs.length > 0 ? repoAbs + '\u001f' : ''
       const isChecked = function (path) {
-        if (repoAbs.length > 0 && checkedBook[repoAbs + '\u001f' + path] === true) return true
+        if (checkedPrefix.length > 0 && checkedBook[checkedPrefix + path] === true) return true
         return checkedBook[path] === true
       }
-      const checkedEntries = []
-      const checkedUnstagedPaths = []
+      /* 「已知未暂存」的两条来源：changes 自己的非 staged 条目，和它们的目录前缀
+         （未跟踪目录折叠时，叶子只可能从这条前缀认得出来）。 */
+      const changeByPath = {}
+      const unstagedDirs = []
       for (let i = 0; i < changes.length; i += 1) {
-        if (isChecked(changes[i].path) !== true) continue
-        checkedEntries.push(changes[i])
-        if (changes[i].staged !== true) checkedUnstagedPaths.push(changes[i].path)
+        changeByPath[changes[i].path] = changes[i]
+        if (changes[i].staged !== true && changes[i].path.slice(-1) === '/') unstagedDirs.push(changes[i].path)
       }
-      const checkedCount = checkedEntries.length
+      /* 展开清单按勾选账本的键位规矩记：单仓库视图裸键、多仓库分组带仓库前缀 ——
+         两种都查。叶子「现在存在」的唯一证据就是这份清单（git 把未跟踪目录折成一条
+         条目，叶子本身不在 changes 里）。 */
+      const untrackedBook = props.untrackedFiles == null ? {} : props.untrackedFiles
+      const listingOf = function (dir) {
+        const local = untrackedBook[dir]
+        if (Array.isArray(local)) return local
+        if (repoAbs.length > 0) {
+          const prefixed = untrackedBook[repoAbs + '\u001f' + dir]
+          if (Array.isArray(prefixed)) return prefixed
+        }
+        return null
+      }
+      const knownUnstaged = function (path) {
+        const entry = changeByPath[path]
+        if (entry !== undefined && entry.staged !== true) return true
+        for (let i = 0; i < unstagedDirs.length; i += 1) {
+          if (path.length <= unstagedDirs[i].length || path.indexOf(unstagedDirs[i]) !== 0) continue
+          /* 清单没有（没展开过）或者清单里没有这一条 → 不认：宁可少 add 一条，也不
+             让一条不存在的 pathspec 把整次提交打回。 */
+          const listed = listingOf(unstagedDirs[i])
+          if (listed !== null && listedHas(listed, path) === true) return true
+        }
+        return false
+      }
+      /* 账本键 → 本仓库路径：别的仓库的键返回 null（跳过）；不带 \u001f 的裸键只
+         可能来自单仓库视图，就是生效仓库自己的。 */
+      const bookPathOf = function (key) {
+        const cut = key.indexOf('\u001f')
+        if (cut < 0) return key
+        if (checkedPrefix.length === 0 || key.indexOf(checkedPrefix) !== 0) return null
+        return key.slice(checkedPrefix.length)
+      }
+      /* 已暂存且被勾选的条目照旧随提交走（不用 add），仍然按 changes 认 —— 它们的
+         路径一定在 changes 里。 */
+      const checkedEntries = []
+      for (let i = 0; i < changes.length; i += 1) {
+        if (changes[i].staged !== true || isChecked(changes[i].path) !== true) continue
+        checkedEntries.push(changes[i])
+      }
+      const bookUnstaged = []
+      const seenBookPath = {}
+      for (const key in checkedBook) {
+        if (Object.prototype.hasOwnProperty.call(checkedBook, key) !== true || checkedBook[key] !== true) continue
+        const path = bookPathOf(key)
+        if (path === null || path.length === 0 || seenBookPath[path] === true) continue
+        if (knownUnstaged(path) !== true) continue
+        seenBookPath[path] = true
+        bookUnstaged.push(path)
+      }
+      /* 目录键已经盖住整片时，同一片里单独记着的叶子不重复算一项 —— 按钮上的数字
+         跟着「git add 一条目录」走，与框的口径一致；与组工具条共用 dropCoveredByDirs。 */
+      const checkedUnstagedPaths = dropCoveredByDirs(bookUnstaged, function (path) { return path })
+      const checkedCount = checkedEntries.length + checkedUnstagedPaths.length
       const label = checkedCount > 0
         ? ('提交 勾选' + String(checkedCount) + ' 项')
         : (stagedCount > 0
           ? ('提交 ' + countText(kindOf(stagedEntries)))
           : ('全部暂存并提交（' + String(totalChanges) + ' 项）'))
+      /* 悬停话术一条一件事：勾了尚未暂存的就说它们会先被 add；勾的东西全都已在
+         索引里时说「先 git add … 0 项」自相矛盾 —— 那种情况只直接提交索引。 */
+      const commitTitle = checkedCount > 0
+        ? (checkedUnstagedPaths.length > 0
+          ? '先 git add 勾选中尚未暂存的 ' + String(checkedUnstagedPaths.length) + ' 项再提交；已暂存的改动照旧一并进这次提交'
+          : '勾选项都已在索引里，直接提交索引里已有的改动')
+        : (stagedCount > 0 ? '提交索引里已有的改动' : '全部暂存并提交')
 
       /* 提交这一格永远只属于**生效仓库**（右侧历史、chip、推送用的那一个），多选只是
          变更树的显示方式 —— 把几个仓库的索引搅进同一次提交，等于把读者没看到的改动
@@ -1008,9 +1148,7 @@
              Host 的 git/commit 在同一次「提交」里 add 完再 commit），再按原有逻辑
              提交。一个都没勾时传空清单 —— 80-panel 的 commit 维持现状兜底（索引
              空则 stageAll 全部暂存并提交）。 */
-          title: checkedCount > 0
-            ? '先 git add 勾选中尚未暂存的 ' + String(checkedUnstagedPaths.length) + ' 项再提交；已暂存的改动照旧一并进这次提交'
-            : (stagedCount > 0 ? '提交索引里已有的改动' : '全部暂存并提交'),
+          title: commitTitle,
           onClick: function () { props.onCommit(checkedUnstagedPaths) },
         }, props.busy === true ? '处理中…' : label),
         totalChanges > 0 ? h('button', {

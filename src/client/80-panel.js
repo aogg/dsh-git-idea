@@ -5058,11 +5058,14 @@
          collapsed 同一条前缀规矩：repo 为空 = 生效仓库（单仓库视图），键不带前缀；
          多仓库分组的回调带仓库全路径，键带前缀 —— 两个仓库里同名文件各勾各的。
 
-         clearCheckedFor：提交成功后清掉生效仓库的勾选。这次提交里，勾选的路径要么
-         本来就在索引里、要么刚被 git/commit 的 paths add 进去 —— 全都随提交离开了
-         变更树；账本里留着它们，下次同名路径再改动时会凭空带着一个旧勾。生效仓库的
-         键有两种形状（单仓库的无前缀键、多仓库分组的仓库前缀键），两种都清；别的
-         仓库的分组勾选原样留着 —— 它们的提交没有发生。 */
+         clearCheckedFor：提交成功后清掉这次真的兑现了的勾选。原来是一把全清（生效
+         仓库的两种键形状都不问内容），可「勾了但没兑现」的账不该跟着消失：勾选账本
+         是读者的选区，刷新后已经不存在、或这次没进 picked 也没在索引里的路径，清掉
+         就等于替读者做了一次没发生的决定。所以只清**兑现清单**里的键：commit 前
+         add 进去的 picked（含展开出来的叶子）、本来就在索引里随这次提交走的路径、
+         stageAll 兜底时工作区全部被 add 的那些。路径键与目录键都认 —— picked 里有
+         目录（尾斜杠）时，它盖住的叶子一并算兑现。别的仓库的分组勾选原样留着 ——
+         它们的提交没有发生。 */
       const setCheckedAt = function (repo, paths, on) {
         const at = text(repo)
         const prefix = at.length > 0 ? at + '\u001f' : ''
@@ -5078,16 +5081,52 @@
           return next
         })
       }
-      const clearCheckedFor = function () {
+      const clearCheckedFor = function (fulfilledPaths) {
         const groupPrefix = appliedRepo.length > 0 ? appliedRepo + '\u001f' : ''
+        const fulfilled = {}
+        const fulfilledDirs = []
+        const list = Array.isArray(fulfilledPaths) ? fulfilledPaths : []
+        for (let i = 0; i < list.length; i += 1) {
+          const path = text(list[i])
+          if (path.length === 0) continue
+          fulfilled[path] = true
+          if (path.slice(-1) === '/') fulfilledDirs.push(path)
+        }
+        /* 一条已兑现的路径算不算在这个键上：同一条路径；目录键盖住的叶子；以及反
+           过来的那一种 —— 键是目录（尾斜杠）、而这次确实有它底下的路径进了索引
+           （勾整片目录、「添加」把叶子逐个 add 完、目录条目在刷新后消失的那种顺序：
+           目录键自己已不在 changes 里，但它兑现的正是这些叶子）。 */
+        const delivered = function (path) {
+          if (fulfilled[path] === true) return true
+          for (let i = 0; i < fulfilledDirs.length; i += 1) {
+            if (path.length > fulfilledDirs[i].length && path.indexOf(fulfilledDirs[i]) === 0) return true
+          }
+          if (path.slice(-1) === '/') {
+            for (const key in fulfilled) {
+              if (Object.prototype.hasOwnProperty.call(fulfilled, key) !== true) continue
+              if (key.length > path.length && key.indexOf(path) === 0) return true
+            }
+          }
+          return false
+        }
         setChecked(function (previous) {
           const next = {}
           for (const key in previous) {
             if (!Object.prototype.hasOwnProperty.call(previous, key)) continue
+            let path = key
+            const cut = key.indexOf('\u001f')
+            if (cut >= 0) {
+              /* 别的仓库（含单仓库视图下所有带前缀的键 —— 前缀属于分组里的仓库，
+                 不一定是生效仓库）：它们的提交没有发生，原样留着。 */
+              if (groupPrefix.length === 0 || key.indexOf(groupPrefix) !== 0) {
+                next[key] = previous[key]
+                continue
+              }
+              path = key.slice(groupPrefix.length)
+            }
             /* 无 \u001f 的键只可能来自单仓库视图的生效仓库（\u001f 是控制字符，
                不会出现在路径里 —— 与 collapsed 的键位约定同一条底线）。 */
-            if (key.indexOf('\u001f') < 0) continue
-            if (groupPrefix.length > 0 && key.indexOf(groupPrefix) === 0) continue
+            if (path.length > 0 && delivered(path) === true) continue
             next[key] = previous[key]
           }
           return next
@@ -5145,6 +5184,78 @@
         return next
       }
 
+      /* ── 未跟踪目录的展开清单：进索引的东西要从清单里消失 ──
+
+         展开时读回来的文件清单（untrackedFiles）是一份缓存。git add 掉某片叶子之后
+         它就不再是未跟踪的了，可缓存还列着它 —— 展开行（?）与新的暂存行（A）于是
+         同时出现：同一个文件两行、树里两个同名目录节点。所以改动索引的入口在这里
+         把兑现的路径从清单里剔除；清单被整片清空时，那条目录也从屏上快照的
+         untracked 里撤下（整片都进索引了，`?? dir/` 不再成立）。空数组本身留着：
+         展开行说「没有文件」，下次折叠再展开会重读一份新的。 */
+      const coveredByPaths = function (path, paths) {
+        for (let i = 0; i < paths.length; i += 1) {
+          const pick = text(paths[i])
+          if (pick.length === 0) continue
+          if (path === pick) return true
+          if (pick.slice(-1) === '/' && path.length > pick.length && path.indexOf(pick) === 0) return true
+        }
+        return false
+      }
+      const repoKeysOf = function (repo) {
+        return function (key) {
+          const cut = key.indexOf('\u001f')
+          /* 带前缀的键只在仓库对得上时算本仓库的；不带前缀的键来自单仓库视图
+             （生效仓库），照旧算它。 */
+          if (cut < 0) return true
+          if (repo.length === 0) return false
+          return key.slice(0, cut) === repo
+        }
+      }
+      const pruneUntrackedListings = function (paths, repo) {
+        if (paths.length === 0) return
+        const mine = repoKeysOf(repo)
+        setUntrackedFiles(function (previous) {
+          let touched = false
+          const next = {}
+          for (const key in previous) {
+            if (!Object.prototype.hasOwnProperty.call(previous, key)) continue
+            if (mine(key) !== true) { next[key] = previous[key]; continue }
+            const list = Array.isArray(previous[key]) ? previous[key] : null
+            if (list === null) { next[key] = previous[key]; continue }
+            const keep = []
+            let dropped = false
+            for (let i = 0; i < list.length; i += 1) {
+              const inside = text(list[i])
+              if (inside.length > 0 && coveredByPaths(inside, paths) === true) { dropped = true; continue }
+              keep.push(list[i])
+            }
+            if (dropped === true) { touched = true; next[key] = keep } else { next[key] = previous[key] }
+          }
+          return touched === true ? next : previous
+        })
+      }
+      /* 整片都进了索引的未跟踪目录（清单里每一条都被这次 add 盖住）：这些目录的
+         `?? dir/` 条目在乐观快照里已经没有意义。 */
+      const fullyStagedDirs = function (paths, repo) {
+        const dirs = []
+        if (paths.length === 0) return dirs
+        const mine = repoKeysOf(repo)
+        for (const key in untrackedFiles) {
+          if (!Object.prototype.hasOwnProperty.call(untrackedFiles, key) || mine(key) !== true) continue
+          const list = Array.isArray(untrackedFiles[key]) ? untrackedFiles[key] : null
+          if (list === null || list.length === 0) continue
+          let all = true
+          for (let i = 0; i < list.length; i += 1) {
+            const inside = text(list[i])
+            if (inside.length === 0) continue
+            if (coveredByPaths(inside, paths) !== true) { all = false; break }
+          }
+          if (all !== true) continue
+          const cut = key.indexOf('\u001f')
+          dirs.push(cut >= 0 ? key.slice(cut + 1) : key)
+        }
+        return dirs
+      }
       const setStaged = function (files, staged, at) {
         if (files.length === 0) return
         const repo = at != null && at.length > 0 ? at : appliedRepo
@@ -5163,6 +5274,20 @@
            别的仓库没有本地快照可打，那一格等确认读回来再亮。 */
         const patched = repo === appliedRepo ? stageLocally(before, files, staged) : null
         if (patched !== null) {
+          if (staged === true) {
+            /* 展开清单里不再列这些路径；整片进索引的目录条目也一并撤下（理由见
+               pruneUntrackedListings / fullyStagedDirs）。 */
+            const gone = fullyStagedDirs(paths, repo)
+            if (gone.length > 0) {
+              const untracked = []
+              for (let i = 0; i < patched.untracked.length; i += 1) {
+                if (gone.indexOf(entryPath(patched.untracked[i])) >= 0) continue
+                untracked.push(patched.untracked[i])
+              }
+              patched.untracked = untracked
+            }
+            pruneUntrackedListings(paths, repo)
+          }
           panelBox.status = patched
           setStatus(patched)
         }
@@ -5285,8 +5410,21 @@
         const picked = Array.isArray(checkedPaths)
           ? checkedPaths.filter(function (path) { return typeof path === 'string' && path.length > 0 })
           : []
+        /* stageAll 兜底（一件都没勾、索引也空）：工作区全部进索引，变更树里的路径
+           因此全都算兑现 —— 清账那一支要按这个口径算，否则「全部暂存并提交」之后
+           账本里还挂着一批旧勾。 */
+        const useStageAll = picked.length === 0 && stagedCount === 0
         if (picked.length > 0) request.paths = picked
-        else if (stagedCount === 0) request.stageAll = true
+        else if (useStageAll === true) request.stageAll = true
+        /* 这次提交兑现了哪些勾选（清账用，见 clearCheckedFor）：picked（commit 前
+           add 进去的，含展开出来的叶子）+ 本来就在索引里、随这次提交走的 + stageAll
+           兜底时被全部 add 的。其余勾选原样留着 —— 它们没兑现。 */
+        const delivered = picked.slice()
+        for (let i = 0; i < changes.length; i += 1) {
+          if (useStageAll !== true && changes[i].staged !== true) continue
+          const path = text(changes[i].path)
+          if (path.length > 0) delivered.push(path)
+        }
         /* 提交用的就是屏上这一条：不等防抖，先把它按生效仓库存进 Host，草稿与
            这次提交才不会各说各话（同值在 Host 那边不写盘，多这一次往返都没有）。 */
         flushDraftSave(effectiveRepo, message)
@@ -5303,9 +5441,9 @@
                或紧接着再提一次）恰恰要沿用同一条信息。它已经随 flush 存进 Host
                按这个仓库记着 —— 真想要空框，clearable 的 × 一下，那也是一条被
                记下来的「空」。 */
-            /* 勾选账本跟着这次提交清账（理由见 clearCheckedFor）：失败不清 ——
-               重试还得靠原来那批勾。 */
-            clearCheckedFor()
+            /* 勾选账本跟着这次提交清账，只清兑现的那些（理由见 clearCheckedFor）；
+               失败不清 —— 重试还得靠原来那批勾。 */
+            clearCheckedFor(delivered)
             panelBox.needFull = false
             bump()
           }, function (failure) {
