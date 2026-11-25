@@ -38,6 +38,21 @@
        是同一个数 —— 读者在两处看到的「200」说的是同一件事。 */
     const FETCH_SHALLOW_DEPTH = 200
 
+    /* ── 历史页「正在重新读取」轻提示的两道时间闸 ──
+
+       按回车之后屏幕上一点动静都没有：本机快仓库一次图读 20–60ms，Windows 挂载上
+       几秒 —— 而「有动静」这件事本身也得有节制，否则每敲一次回车就闪一下，比没有
+       提示更烦。两个阈值各管一头（单位毫秒，配合下面 GitPanel 里的 logBusy* 那套账）：
+
+       LOG_BUSY_SHOW_MS：请求在这么短的窗口里就回来了，提示**完全不显示**（上了屏
+         又要立刻撤的那一下，人眼只能捕到一次闪）。120ms 落在「一次快速回读」与
+         「人的动作间隔」之间 —— 80-panel.js 里 HOST_RETRY_MS 也是 120，同一档。
+       LOG_BUSY_HOLD_MS：一旦上过屏，至少挂这么久才许撤。60ms 就消失的转圈等于
+         没有，200ms 是「看得见、又不碍事」的下限（62-branchstate.js 的
+         FLY_CLOSE_MS＝220 是同一档手感）。 */
+    const LOG_BUSY_SHOW_MS = 120
+    const LOG_BUSY_HOLD_MS = 200
+
     /* 面板 absolute 定位在输入区 overlay 槽位的容器里，那个容器随输入框移动（新会话
        居中、发送第一条消息后落底）。可用高度要量它，不能量面板自己：面板的 top 会随
        钳制后的高度变化，拿自己当锚点就成了自我反馈。offsetParent 会跳过不生成盒子的
@@ -2444,6 +2459,106 @@
       const [msgLines, setMsgLines] = React.useState(1)
       const [pathDraft, setPathDraft] = React.useState('')
       const [pathFilter, setPathFilter] = React.useState('')
+      /* ── 历史页「正在重新读取」的轻提示（搜索框右端的转圈 + 计数左边的字）──
+
+         触发源只有一条：历史读的 effect（下面 `git/graph` 那一条）每发一次请求就
+         记一笔。搜索回车、×清空、`.*`/`Cc`、作者/时间/路径/分支范围、加载更多、⟳
+         都只是让那条 effect 的依赖变一次 —— 所以提示与「谁触发的」无关，也就不会
+         漏掉任何一条路，更不用各写一套判定。
+
+         **绝不清空列表**：提示是叠加的，旧列表原地留着（50-log.js 的「正在读取提交
+         历史…」只在 graph==null 时说，翻不到这里），答复一到整份替换 —— 与从前一样。
+
+         三道防线（防闪、防串、防卡死）：
+         1. 防闪：LOG_BUSY_SHOW_MS 内回返就一次都不显示；显示过就至少挂
+            LOG_BUSY_HOLD_MS（阈值含义见文件头的常量注释）。
+         2. 防串（竞态）：每次读发一个 seq，只有「最新那一条」的答复能撤提示。连按
+            回车/连续换词时旧请求晚归一律忽略（它连 setGraph 都过不了 alive 那道门）。
+         3. 防卡死：在飞计数 inflight 每次开读 +1、每次结束（成功/失败/被顶替）−1，
+            显示还要再判一次 inflight>0 —— 账漏结的最坏结果是「不显示」，不是「一直
+            显示」；切页签/换仓库/卸载另有 logBusyReset 直接推进 seq 并拆定时器。
+
+         状态只有这一份（logBusy）：两处呈现同源。null=没在显示；{searching}=在显示，
+         searching 决定说「搜索中…」还是「读取中…」（以及搜索框那枚转圈的 title）。
+         纯运行期 useState，不进 prefs / localStorage —— 它描述的是「此刻」，不是设置。 */
+      const [logBusy, setLogBusy] = React.useState(null)
+      /* 上面那套账的非渲染部分（序号、在飞数、两只定时器、上屏时刻）：client 侧没有
+         useRef，沿 draftBox / pickAnchor / graphBox 同一个写法。 */
+      const [logBusyBox] = React.useState(function () {
+        return { seq: 0, done: 0, inflight: 0, shownAt: 0, showTimer: null, hideTimer: null }
+      })
+      const logBusyClearTimers = function () {
+        const box = logBusyBox
+        if (box.showTimer != null) { box.showTimer(); box.showTimer = null }
+        if (box.hideTimer != null) { box.hideTimer(); box.hideTimer = null }
+      }
+      /* 上屏：seq 必须仍是最新那一条（并发读里旧的 showTimer 已被 start 拆掉，这道
+         判据是兜底），且确实还有读在飞（防卡死的同一条理由）。 */
+      const logBusyShow = function (seq, searching) {
+        const box = logBusyBox
+        box.showTimer = null
+        if (seq !== box.seq || seq <= box.done || box.inflight <= 0) return
+        box.shownAt = Date.now()
+        setLogBusy({ searching: searching })
+      }
+      /* 一次历史读开始：发号、记在飞、起（或复用）提示。返回这一次的 seq。 */
+      const logBusyStart = function (searching) {
+        const box = logBusyBox
+        box.seq += 1
+        box.inflight += 1
+        const seq = box.seq
+        /* 上一次读留着一个待撤的定时器：新读接上了，这个「撤」当场作废 —— 屏上要是
+           还亮着，显示器就连续着，不闪。 */
+        if (box.hideTimer != null) { box.hideTimer(); box.hideTimer = null }
+        if (box.shownAt !== 0) {
+          /* 已经亮着：只换那句话（搜索中… / 读取中…），shownAt 不动 —— 最短显示窗口
+             从「第一次上屏」算，不因为中途换了个词而重新计。 */
+          setLogBusy({ searching: searching })
+          return seq
+        }
+        if (box.showTimer != null) { box.showTimer(); box.showTimer = null }
+        box.showTimer = timerOf().timeout(function () { logBusyShow(seq, searching) }, LOG_BUSY_SHOW_MS)
+        return seq
+      }
+      /* 一次历史读结束（成功、失败、或答复迟到被顶替都走这一处）。 */
+      const logBusyEnd = function (seq) {
+        const box = logBusyBox
+        box.inflight = box.inflight > 0 ? box.inflight - 1 : 0
+        /* 旧请求：账照结（在飞数要减），屏上那枚一动不动 —— 它现在是新请求在管，
+           不许被这个晚归的答复提前撤掉。 */
+        if (seq !== box.seq) return
+        box.done = seq
+        if (box.showTimer != null) { box.showTimer(); box.showTimer = null }
+        if (box.shownAt === 0) {
+          /* 还没上过屏（LOG_BUSY_SHOW_MS 内就回来了）：直接确认没显示，一次都没闪过。 */
+          setLogBusy(null)
+          return
+        }
+        const held = Date.now() - box.shownAt
+        const remaining = LOG_BUSY_HOLD_MS - held
+        box.hideTimer = timerOf().timeout(function () {
+          box.hideTimer = null
+          box.shownAt = 0
+          setLogBusy(null)
+        }, remaining > 0 ? remaining : 0)
+      }
+      /* 复位（切页签离开历史页 / 换仓库 / 卸载）：seq 推进一位让所有在飞答复的结账都
+         变成「旧答复」（不会再把提示点亮），两只定时器全拆，屏上立刻撤掉 —— 转圈不
+         许跟着人跑到别的页面或别的仓库。 */
+      const logBusyReset = function () {
+        const box = logBusyBox
+        logBusyClearTimers()
+        box.seq += 1
+        box.done = box.seq
+        box.inflight = 0
+        box.shownAt = 0
+        setLogBusy(null)
+      }
+      /* 面板收起 / 换会话就是整块卸载：提示与它的两只定时器一起拆掉，迟到的答复
+         也不会往已经不在的组件里 setState。 */
+      React.useEffect(function () {
+        return function () { logBusyReset() }
+      }, [])
       const [collapsed, setCollapsed] = React.useState({})
       const [error, setError] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
@@ -2946,6 +3061,9 @@
         panelBox.needFull = true
         panelBox.repo = ''
         setMaxCount(PAGE_COMMITS)
+        /* 换仓库：屏上那枚「正在读取」说的是上一个仓库的读，跟着那次读一起作废
+           （接着那一次新读会自己重新起算，见 logBusyStart）。 */
+        logBusyReset()
         resetFilters()
         setSelected(null)
         setSelectedKey(null)
@@ -4035,7 +4153,9 @@
       }, [changeSelKey, tab, props.active, props.ready, sessionId])
 
       React.useEffect(function () {
-        if (!repoOk || props.ready !== true || tab !== 'log') return undefined
+        /* 不在历史页 / 这一页还读不动：屏上那枚轻提示立刻撤掉 —— 切页签离开历史
+           页、仓库失效、面板还没 ready 都走这一句（转圈不带去别的页面）。 */
+        if (!repoOk || props.ready !== true || tab !== 'log') { logBusyReset(); return undefined }
         let alive = true
         const request = base(appliedRepo)
         request.maxCount = maxCount
@@ -4050,7 +4170,20 @@
         const since = dateSince(datePreset)
         if (since.length > 0) request.since = since
         if (pathFilter.length > 0) request.path = pathFilter
+        /* 这次读要亮的那句话在这里定下来：搜索词非空＝「搜索中…」，其余（作者/时间/
+           路径/分支范围、加载更多、⟳、清空搜索）＝「读取中…」。上不上屏、什么时候撤
+           由阈值与 seq 说了算（见 logBusy* 与 LOG_BUSY_* 的注释）。 */
+        const busySeq = logBusyStart(search.length > 0)
+        /* 结账只许结一次：下面那个 .catch 既要接「请求被拒」也要接「then 里抛的错」，
+           不加这道闸就会把在飞计数减两次、提示提前撤掉。 */
+        let settled = false
+        const endBusy = function () {
+          if (settled === true) return
+          settled = true
+          logBusyEnd(busySeq)
+        }
         callHost('git/graph', request).then(function (data) {
+          endBusy()
           if (!alive) return
           setGraph(data)
           /* Nothing is selected until a commit is clicked. Re-reading the history
@@ -4073,6 +4206,8 @@
             if (alive) setDetail(chosen)
           }).catch(function () {})
         }).catch(function (failure) {
+          /* 失败也要把提示撤掉（见 logBusyEnd），错误照旧进那条横幅。 */
+          endBusy()
           if (alive) setError(failureText(failure))
         })
         return function () { alive = false }
@@ -5752,6 +5887,14 @@
           onChange: function (event) { setSearchDraft(event.target.value) },
           onKeyDown: function (event) { if (event.key === 'Enter') setSearch(searchDraft.trim()) },
         }),
+        /* 搜索框右端：正在重新读取历史时这里转起来（× 的左边）。图标与左端那枚
+           占位的搜索镜同一颗（13px，尺寸不改，只是转），所以框宽不变；title 说清
+           这一转是哪一次读 —— 搜索词非空是「按搜索词」，其余筛选/刷新是「重新
+           读取」。与计数左边那行小字同源（logBusy 一份账驱动）。 */
+        logBusy !== null ? h('span', {
+          key: 'busy', className: 'dsh-git-logsearch-busy dsh-git-spin',
+          title: logBusy.searching === true ? '正在按搜索词重新读取提交历史' : '正在重新读取提交历史',
+        }, h(Icon, { name: 'search', size: 13 })) : null,
         /* Shown as soon as there is anything to clear, applied or not: the box
            holds the draft, so an un-applied query is still one click from gone. */
         searchDraft.length > 0 || search.length > 0 ? h('button', {
@@ -5868,7 +6011,13 @@
 
       /* IDEA's arrangement of this strip: what you filter with on the left,
          what you do with the result on the right. */
-      const toolbar = h('div', { className: 'dsh-git-tools' },
+      /* 提示亮着时整条工具条带一档 dsh-git-tools-busy：右端簇多了一行「搜索中…」，
+         118px 的预留（CSS 按「行：选择器 + 六位计数」量的）容不下第四样，这一档把
+         预留临时加宽，让「让位」发生在可以收缩的搜索框上（本模块既有的让位规矩，
+         见 46-css.js 里 .dsh-git-tools 那条注释），而不是让这行字压到 ⚡ 键上。 */
+      const toolbar = h('div', {
+        className: 'dsh-git-tools' + (logBusy !== null ? ' dsh-git-tools-busy' : ''),
+      },
         searchBox,
         h('button', {
           key: 're', type: 'button', className: 'dsh-git-lf-flag' + (regexSearch === true ? ' dsh-git-lf-on' : ''),
@@ -5921,6 +6070,14 @@
            条 flex 行、同一档 gap，不用给选择器写死「计数宽 + 间距」的魔法数）。
            选择器照旧是显示设置：不进 filterCount、没有 ×、不动选中、不发读。 */
         h('span', { key: 'tail', className: 'dsh-git-tail' },
+          /* 提交计数左边一行小字：正在重新读取历史时说一句，读完自己撤。搜索词非空
+             说「搜索中…」，其余（作者/时间/路径/分支范围、加载更多、⟳、清空搜索）
+             说「读取中…」—— 与搜索框那枚转圈是同一份账（logBusy），不各写一套判定；
+             列表本身保持原样，这行字只是叠在工具栏上的提示。 */
+          logBusy !== null ? h('span', {
+            key: 'busy', className: 'dsh-git-busy dsh-git-dim',
+            title: '正在重新读取提交历史：列表保留现有内容，读完自动替换',
+          }, logBusy.searching === true ? '搜索中…' : '读取中…') : null,
           msgLinesSelect,
           /* Pinned to the right end of the strip, and short: the room it reserves
              is room the filters cannot use, and "200 条" says as much as

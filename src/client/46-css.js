@@ -50,6 +50,12 @@
 .dsh-git-logsearch-input::placeholder{color:var(--dsw-alias-label-secondary)}
 .dsh-git-logsearch-x{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:13px;line-height:1}
 .dsh-git-logsearch-x:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+/* 历史页搜索框右端的「正在按搜索词重新读取」转圈（80-panel.js 的 logBusy 同一份账
+   驱动）：复用 dsh-git-spin（.9s 一圈，与顶栏 tool 键、推送确认同一节奏，尺寸就是
+   那枚 13px 搜索镜，不改布局）。transform 对行内元素不生效，包图标这支 span 得给
+   inline-flex 才转得动（同 .dsh-git-tool-run .dsh-git-spin 那条注释）。颜色取品牌
+   色：它是「正在进行」的标志，不该和左端那枚灰色的占位图标一个调子。 */
+.dsh-git-logsearch-busy{display:inline-flex;flex:none;align-items:center;color:var(--dsw-alias-brand-primary)}
 .dsh-git-tsep{flex:none;width:1px;height:14px;margin:0 3px;background:var(--dsw-alias-border-l1)}
 .dsh-git-lf{display:inline-flex;align-items:center;gap:2px;flex:0 1 auto;min-width:0;height:22px;padding:0 4px;border-radius:5px;font-size:11px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dsh-git-lf:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -96,6 +102,10 @@
     .dsh-git-tools）。 */
 .dsh-git-tail{position:absolute;right:8px;top:5px;display:inline-flex;align-items:center;gap:4px;flex:none}
 .dsh-git-count{flex:none;font-size:11px;line-height:26px}
+/* 计数左边的「搜索中… / 读取中…」（80-panel.js 的 logBusy 同一份账）：字号与行高
+   照抄 .dsh-git-count（11 / 26），两者同一条 flex 行 —— 这行字出现或消失都不推着
+   计数上下跳，工具条高度也一寸不动。颜色走 dsh-git-dim（次要色），不抢列表。 */
+.dsh-git-busy{flex:none;font-size:11px;line-height:26px;white-space:nowrap;pointer-events:none}
 .dsh-git-log{flex:1;overflow:auto}
 .dsh-git-trow{display:flex;align-items:center;gap:6px;padding:2px 6px 2px 6px;cursor:pointer;white-space:nowrap;border-radius:4px;-webkit-user-select:none;user-select:none}
 .dsh-git-trow:hover{background:var(--dsw-alias-bg-layer-2)}
@@ -324,6 +334,13 @@ textarea.dsh-git-input{resize:vertical}
     118px 正好罩住整簇，流内内容最多到它为止，永远不会钻到簇底下（52px 那版只为
     计数留位，选择器进簇后不够了）。 */
 .dsh-git-tools{position:relative;flex:none;display:flex;align-items:center;gap:3px;flex-wrap:nowrap;padding:5px 118px 5px 7px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
+/* 历史页搜索 loading（80-panel.js 的 logBusy）亮着时，右端簇多出「搜索中… / 读取中…」
+   这一样（≈48px：11px 的三个字 + 省略号 + 簇内 gap），118px 的预留罩不住它。这一档
+   把预留临时放宽到 168px —— 让位交给能收缩的搜索框（本模块的既有规矩，见下一条
+   注释：行太长时先收缩搜索框、裁筛选项，而不是让按钮挪到第二行），而不是让这行字压
+   到 ⚡ 键上；提示一撤，预留回到 118px，常态布局一个像素不动（宽面板上多出来的那点
+   padding 只是从流尾的空隙里拿，肉眼无变化）。 */
+.dsh-git-tools-busy{padding-right:168px}
 /* Every part of this strip is fixed-width except the search box and the filters,
    and the two menu buttons at the end are the last thing that should ever move:
    when a branch name makes the row too long, the things that can give way do —
