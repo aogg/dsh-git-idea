@@ -34,14 +34,26 @@ ok('搜索框 placeholder 是「搜索提交信息…」', byClass(t, 'dsh-git-l
    dsh-git-tail 的断言）：它也还是一个 .dsh-git-lf，但触发器从原生 select 换成了
    整枚可点的按钮（dsh-git-msgsel-btn，浮动面板与分支范围同款），不再是
    .dsh-git-lf-select —— 下面所有按下标找作者/时间 select 的地方整体前移一位。 */
-ok('四个筛选触发器都在（分支/作者/时间/路径），右端还有「行：」显示选择器', byClass(t, 'dsh-git-lf').length === 5)
-ok('分支筛选一直显示「分支：」', textOf(byClass(t, 'dsh-git-lf')[0]).indexOf('分支：') === 0)
-ok('未设置时只显示字段名（作者/时间/路径）', byClass(t, 'dsh-git-lf').slice(1, 4).map(textOf).join('|').indexOf('：') < 0)
-ok('分支触发器用短标签（当前 main）', textOf(byClass(t, 'dsh-git-lf')[0]).indexOf('当前 main') > 0
-  && textOf(byClass(t, 'dsh-git-lf')[0]).indexOf('当前分支（') < 0)
-ok('作者/时间还是无边框 select、路径是 input；分支与「行：」都换成了浮动面板的触发器（「行：」整枚可点）',
+/* v1.5 起这条工具条最前面多了两只「作用域下拉」（仓库 / 工作树，80-panel.js 的
+   ScopeSelect）：它们也挂 .dsh-git-lf 的观感，但**不是筛选器** —— 换的是「这一页
+   对着哪个仓库 / 工作区」，不发任何 git 读。所以下面所有「第几个筛选器」的账都要
+   先把它们剥掉（标记类是 .dsh-git-scope，见 ScopeSelect 的注释）。 */
+const lfFilters = () => byClass(t, 'dsh-git-lf')
+  .filter((n) => String(n.props.className || '').split(' ').indexOf('dsh-git-scope') < 0)
+const lfScopes = () => byClass(t, 'dsh-git-lf')
+  .filter((n) => String(n.props.className || '').split(' ').indexOf('dsh-git-scope') >= 0)
+ok('两个作用域下拉在最前面（仓库 / 工作树，R2 的位置）',
+  lfScopes().length === 2
+  && textOf(lfScopes()[0]).indexOf('仓库：') === 0 && textOf(lfScopes()[1]).indexOf('工作树：') === 0
+  && collect(byClass(t, 'dsh-git-tools')[0]).indexOf(lfScopes()[0]) < collect(byClass(t, 'dsh-git-tools')[0]).indexOf(lfScopes()[1]))
+ok('四个筛选触发器都在（分支/作者/时间/路径），右端还有「行：」显示选择器', lfFilters().length === 5)
+ok('分支筛选一直显示「分支：」', textOf(lfFilters()[0]).indexOf('分支：') === 0)
+ok('未设置时只显示字段名（作者/时间/路径）', lfFilters().slice(1, 4).map(textOf).join('|').indexOf('：') < 0)
+ok('分支触发器用短标签（当前 main）', textOf(lfFilters()[0]).indexOf('当前 main') > 0
+  && textOf(lfFilters()[0]).indexOf('当前分支（') < 0)
+ok('作者/时间还是无边框 select、路径是 input；分支与「行：」、两个作用域下拉都换成了浮动面板的触发器（「行：」整枚可点）',
   byClass(t, 'dsh-git-lf-select').length === 2 && byClass(t, 'dsh-git-lf-input').length === 1
-  && byClass(t, 'dsh-git-lfsel-btn').length === 1 && byClass(t, 'dsh-git-msgsel-btn').length === 1)
+  && byClass(t, 'dsh-git-lfsel-btn').length === 3 && byClass(t, 'dsh-git-msgsel-btn').length === 1)
 /* 只看中间栏这条工具栏：面板头部那组同步按钮也是 .dsh-git-tool */
 const toolBar = byClass(t, 'dsh-git-tools')[0]
 console.log('  这条工具栏里的 .dsh-git-tool:', JSON.stringify(byClass(toolBar, 'dsh-git-tool').map((b) => b.props.title)))
@@ -181,7 +193,8 @@ t = await settle('pop')
 console.log('  双击后的 git/graph:', JSON.stringify(graphCalls().slice(before).map((c) => c.args.ref || (c.args.allRefs ? '@all' : 'main'))))
 ok('双击重新读了历史', graphCalls().length > before + 0 && lastGraph().args.ref === 'feature')
 ok('双击后那一行标成筛选范围', String(trowWith(t, 'feature').props.className).indexOf('dsh-git-trow-scope') >= 0)
-ok('双击后分支筛选触发器显示该分支', textOf(byClass(t, 'dsh-git-lf')[0]).indexOf('feature') > 0)
+ok('双击后分支筛选触发器显示该分支', textOf(byClass(t, 'dsh-git-lf')
+  .filter((n) => String(n.props.className || '').split(' ').indexOf('dsh-git-scope') < 0)[0]).indexOf('feature') > 0)
 ok('别的分支没有被标成范围', String(trowWith(t, 'stable').props.className).indexOf('dsh-git-trow-scope') < 0)
 
 console.log('')
@@ -229,7 +242,7 @@ ok('点三角之后选中的还是标题行', String(groupRow(t, '本地').props
 console.log('')
 console.log('== 每个筛选自己带 × 清除 ==')
 /* 分支那格的第一个 button 现在是触发器本身（浮动面板的开关），× 要按类名找。 */
-const clearBranch = byClass(byClass(t, 'dsh-git-lf')[0], 'dsh-git-lf-x')[0]
+const clearBranch = byClass(lfFilters()[0], 'dsh-git-lf-x')[0]
 ok('分支筛选上有 ×', clearBranch !== undefined)
 if (clearBranch !== undefined) {
   clearBranch.props.onClick({ stopPropagation() {} })
@@ -246,14 +259,14 @@ authorSelect.props.onChange({ target: { value: 'mays@example.com' } })
 await wait(15)
 t = await settle('pop')
 ok('选作者后 history 带上 author', lastGraph().args.author === 'mays@example.com')
-ok('作者触发器变成「作者：」前缀', textOf(byClass(t, 'dsh-git-lf')[1]).indexOf('作者：') === 0)
+ok('作者触发器变成「作者：」前缀', textOf(lfFilters()[1]).indexOf('作者：') === 0)
 
 const dateSelect = byClass(t, 'dsh-git-lf-select')[1]
 dateSelect.props.onChange({ target: { value: 'week' } })
 await wait(15)
 t = await settle('pop')
 ok('选时间后 history 带上 since', typeof lastGraph().args.since === 'string' && lastGraph().args.since.length > 0)
-ok('时间触发器显示所选预设', textOf(byClass(t, 'dsh-git-lf')[2]).indexOf('最近 7 天') > 0)
+ok('时间触发器显示所选预设', textOf(lfFilters()[2]).indexOf('最近 7 天') > 0)
 
 const pathInput = byClass(t, 'dsh-git-lf-input')[0]
 pathInput.props.onChange({ target: { value: 'src/main' } })
@@ -263,7 +276,7 @@ byClass(t, 'dsh-git-lf-input')[0].props.onKeyDown({ key: 'Enter', preventDefault
 await wait(15)
 t = await settle('pop')
 ok('路径回车后 history 带上 path', lastGraph().args.path === 'src/main')
-ok('路径触发器加了「路径：」前缀', textOf(byClass(t, 'dsh-git-lf')[3]).indexOf('路径：') === 0)
+ok('路径触发器加了「路径：」前缀', textOf(lfFilters()[3]).indexOf('路径：') === 0)
 ok('路径输入框里就是那个路径', byClass(t, 'dsh-git-lf-input')[0].props.value === 'src/main')
 ok('此时才出现「全部清除」', byClass(t, 'dsh-git-lclear').length === 1)
 
@@ -317,7 +330,8 @@ await wait(15)
 const wideSettled = await settle('pop')
 host.call = wideSavedCall
 const wideSelects = byClass(wideSettled, 'dsh-git-lf-select')
-const wideTrigger = byClass(wideSettled, 'dsh-git-lfsel-btn')[0]
+const wideTrigger = byClass(wideSettled, 'dsh-git-lfsel-btn')
+  .filter((n) => String(n.props.className || '').split(' ').indexOf('dsh-git-scope-btn') < 0)[0]
 const wideW = Number(String(wideTrigger.props.style.width).replace('px', ''))
 console.log('  长分支名下:', wideW + 'px  title:', JSON.stringify(wideTrigger.props.title))
 ok('长分支名撑破 132（旧上限装不下它）', wideW > 132)

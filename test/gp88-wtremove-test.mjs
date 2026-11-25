@@ -64,7 +64,15 @@ const ROOT = new URL('..', import.meta.url).pathname
 
 /* 25-worktree.js 的闭包符号全部桩进：h 用 gp69-env 的 makeElement（arrayByRef），
    ContextMenu 用形状桩（open:false → null；open:true → dsh-git-menu 一层 children），
-   panelNode 给 null（wtMenuPos 走「量不到原样用视口坐标」的兜底）。 */
+   panelNode 给 null（wtMenuPos 走「量不到原样用视口坐标」的兜底）。
+
+   v1.5 起这一块还要三个拼接 bundle 里的全局函数（25-worktree.js 里只在运行期用到
+   它们，函数声明在同一个拼接作用域里、运行期可达）：
+   · MenuSub —— 悬停展开的二级菜单（「还原本地提交 ›」），桩成一层带 children 的 div；
+   · BranchPicker —— 「切换分支…」浮层里的那只分支切换器，桩成一个占位节点（本套件
+     不测切换器，测的是菜单与清除；切换器由 gp100 盯）；
+   · useOutsideDismiss —— 分支切换器浮层的点外/Esc 关闭，桩成空 hook（gp69-env 的
+     React 有 useEffect，桩只要会调它即可）。 */
 const wtSrc = fs.readFileSync(ROOT + 'src/client/25-worktree.js', 'utf8')
 const env = makeEnv({ arrayByRef: true, document: false, window: false })
 const makeEl = env.makeElement
@@ -73,7 +81,8 @@ const textOf = env.textOf
 const buttonsOf = env.buttonsOf
 const api = new Function(
   'h', 'text', 'React', 'Icon', 'trackTitle', 'repoBaseName', 'stopEvent',
-  'ContextMenu', 'panelNode', 'HOST_NOT_READY', 'failureText',
+  'ContextMenu', 'panelNode', 'HOST_NOT_READY', 'failureText', 'MenuSub', 'BranchPicker',
+  'useOutsideDismiss',
   wtSrc + '\nreturn { WorktreeBox: WorktreeBox, wtRemoveFailureText: wtRemoveFailureText }',
 )(
   env.makeElement,
@@ -90,6 +99,13 @@ const api = new Function(
   null,
   'is not registered',
   (failure) => String(failure != null && failure.message !== undefined ? failure.message : failure),
+  function MenuSub(props) {
+    return env.makeElement('div', { className: 'dsh-git-menu-sub', title: props.title },
+      env.makeElement('button', { className: 'dsh-git-menu-item dsh-git-menu-item-sub', disabled: props.disabled === true }, props.label),
+      env.makeElement('div', { className: 'dsh-git-menu-fly' }, props.children))
+  },
+  function BranchPicker(props) { return env.makeElement('div', { className: 'dsh-git-bs' }) },
+  function useOutsideDismiss() { /* 桩：本套件不测浮层的点外关闭 */ },
 )
 const WorktreeBox = api.WorktreeBox
 

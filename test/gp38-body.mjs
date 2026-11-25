@@ -286,7 +286,10 @@ await wait(20)
 const failedCard = await settle('pop')
 ok('失败之后卡片仍在原地（错误不会被丢掉）', byClass(failedCard, 'dsh-git-switch-hover').length === 1)
 ok('错误信息看得见', textOf(failedCard).indexOf('overwritten') >= 0)
-ok('并且给出「先暂存再切」的补救按钮', buttons(failedCard).some((b) => textOf(b).indexOf('先暂存') >= 0))
+/* 补救按钮的文案在 v1.5 统一成 PRD §10 的那一句「暂存改动并切到 <分支>」（原来是
+   「先暂存本地改动，再切到 <分支>」）—— 两个说法是同一件事，断言仍要求它点名分支。 */
+ok('并且给出「暂存改动并切到 X」的补救按钮',
+  buttons(failedCard).some((b) => textOf(b).indexOf('暂存改动并切到') >= 0 && textOf(b).indexOf('solo') >= 0))
 
 /* 失败也要停下来：转个不停的图标比不转更糟 */
 const stoppedChip = await chipTree()

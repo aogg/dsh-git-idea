@@ -331,8 +331,17 @@ ok('清除后分支又都回来了', pick(cleared, 'dsh-git-tname').map(textOf).
 /* 工具栏：筛选在左、开菜单的 ⚡ 在右，中间夹着 IDEA 的 .* 和 Cc */
 const bar = byClass(cleared, 'dsh-git-tools')[0]
 const nodes = collect(bar)
-const indexOfClass = (cls) => nodes.findIndex((n) => typeof n.props.className === 'string' && n.props.className.split(' ').indexOf(cls) >= 0)
-ok('搜索框在最前，开菜单的 ⚡ 最后（IDEA 的顺序）', indexOfClass('dsh-git-logsearch') < indexOfClass('dsh-git-lf') && indexOfClass('dsh-git-lf') < indexOfClass('dsh-git-acts'))
+const indexOfClass = (cls, skip) => nodes.findIndex((n) => typeof n.props.className === 'string'
+  && n.props.className.split(' ').indexOf(cls) >= 0
+  && (skip === undefined || n.props.className.split(' ').indexOf(skip) < 0))
+/* v1.5 起最前面还有两只「作用域下拉」（仓库 / 工作树，也挂 .dsh-git-lf，标记类
+   .dsh-git-scope）：它们不是筛选器，所以「第一个 .dsh-git-lf」要从筛选器那一族里找
+   起（skip 掉 scope）。顺序仍是「作用域 → 搜索 → 筛选 → ⚡」。 */
+ok('两个作用域下拉在最前，搜索框紧随其后，筛选在中间，开菜单的 ⚡ 最后（R2 的顺序）',
+  indexOfClass('dsh-git-scope') >= 0
+  && indexOfClass('dsh-git-scope') < indexOfClass('dsh-git-logsearch')
+  && indexOfClass('dsh-git-logsearch') < indexOfClass('dsh-git-lf', 'dsh-git-scope')
+  && indexOfClass('dsh-git-lf', 'dsh-git-scope') < indexOfClass('dsh-git-acts'))
 const flags = pick(bar, 'dsh-git-lf-flag')
 const flagOn = (b) => String(b.props.className).indexOf('dsh-git-lf-on') >= 0
 ok('搜索框旁边是 .* 和 Cc 两个开关', flags.length === 2 && textOf(flags[0]) === '.*' && textOf(flags[1]) === 'Cc')
