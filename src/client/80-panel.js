@@ -731,6 +731,222 @@
           : null)
     }
 
+    /* ── 「仓库」「工作树」切换器：历史页搜索行最前面、变更页页头那两个下拉 ──
+
+       两个下拉回答的是同一件事的两半：「这一页现在对着哪个仓库 / 哪个工作区」。它们
+       的**语义就是该页左栏那一次单击**（PRD 方案 A，逐条写在调用点的注释里）：
+
+         · 历史页：选仓库 = 切生效仓库（仓库行单击）；选工作树 = 按那个工作区的分支
+           过滤历史（worktree 行单击，pickBranch 那一套），**不切生效仓库**；
+         · 变更页：选仓库 = 切生效仓库；选工作树 = 把生效仓库切到那个工作区
+           （worktree 行单击，repoSingle 那一套）。
+
+       数据全是面板已经加载的那几份（仓库清单、worktree 清单 + refs）：这两个下拉
+       不发任何一条新读数。就这么两条账，抽个组件出来是因为两边要长得一模一样；
+       开合/定位/关闭整套照抄 MsgLinesSelect（原生 select 的下拉列表宽度跟着触发器
+       走，长路径会被截成省略号，而这里要读的正是「哪个工作区」）。三只下拉各持
+       自己的开合与定位 effect 是本文件的既有先例（见上面 MsgLinesSelect 的注释：
+       为这点复用去动 BranchScopeSelect 不值那份回归面）。
+
+       选项与禁用：
+         · options[i] = { value, label, title, note, disabled } —— label 是触发器与行
+           里的短标签（仓库取短名、工作区取目录短名），title 是全名（路径 + 分支），
+           note 是行尾一小段压暗说明（工作树那半用它写 prunable、分支名），
+           disabled 的项照旧列出来、置灰、点了不发 onPick（禁用不是藏起来）。
+         · 整个控件不可用（只有一个仓库 / 工作树清单读不到 / 空清单）时传 disabled
+           + note：触发器置灰、悬停把原因说清 —— 与「禁用不是藏起来」同一条规矩。 */
+    function ScopeSelect(props) {
+      const [open, setOpen] = React.useState(false)
+      const [highlight, setHighlight] = React.useState(-1)
+      const [place, setPlace] = React.useState({ left: 0, top: 0 })
+      const [wrap] = React.useState(function () { return { node: null } })
+      const [box] = React.useState(function () { return { node: null } })
+      const options = Array.isArray(props.options) ? props.options : []
+      const off = props.disabled === true
+      /* 控件不可用时把面板也收掉（数据在开着的时候变成了「不可用」）：不做这一步，
+         触发器灰了、旧面板还浮在那儿。 */
+      React.useEffect(function () {
+        if (off === true && open === true) setOpen(false)
+        return undefined
+      }, [off])
+      useOutsideDismiss(open, function () { setOpen(false) }, [wrap])
+      /* 滚动与 resize 都算「面板离开了它该在的位置」，一并关掉；面板自己列表内的
+         滚动目标在面板里，照 ContextMenu 的判法放行。 */
+      React.useEffect(function () {
+        if (open !== true) return undefined
+        const doc = panelNode != null ? panelNode.ownerDocument : null
+        if (doc == null || typeof doc.addEventListener !== 'function') return undefined
+        const gone = function (event) {
+          const target = event != null && event.target != null ? event.target : null
+          const self = box.node
+          if (self != null && typeof self.contains === 'function' && target != null
+            && typeof target.nodeType === 'number' && self.contains(target) === true) return
+          setOpen(false)
+        }
+        doc.addEventListener('scroll', gone, true)
+        const view = doc.defaultView
+        if (view != null && typeof view.addEventListener === 'function') view.addEventListener('resize', gone)
+        return function () {
+          doc.removeEventListener('scroll', gone, true)
+          if (view != null && typeof view.removeEventListener === 'function') view.removeEventListener('resize', gone)
+        }
+      }, [open])
+      /* 打开即定位：量触发器的视口坐标，面板放正下方 4px、左右钳进视口（8px 边距），
+         下方放不下且上方放得下才翻上去；面板根带 transform 时换成相对面板的坐标
+         （ctxMenuPos 同一套换法）。量不到 DOM（测试环境）就停在 0,0，不炸。 */
+      useLayoutEffect(function () {
+        if (open !== true) return undefined
+        const node = wrap.node
+        if (node == null || typeof node.getBoundingClientRect !== 'function') return undefined
+        const rect = node.getBoundingClientRect()
+        let left = parseFloat(rect.left)
+        let top = parseFloat(rect.bottom) + 4
+        const panel = box.node
+        const width = panel != null && typeof panel.offsetWidth === 'number' ? panel.offsetWidth : 0
+        const height = panel != null && typeof panel.offsetHeight === 'number' ? panel.offsetHeight : 0
+        const doc = node.ownerDocument
+        const view = doc != null ? doc.defaultView : null
+        if (view != null && typeof view.innerWidth === 'number') {
+          const vw = parseFloat(view.innerWidth)
+          if (left + width > vw - 8) left = vw - 8 - width
+          if (left < 8) left = 8
+          const vh = parseFloat(view.innerHeight)
+          if (top + height > vh - 8) {
+            const above = parseFloat(rect.top) - 4 - height
+            if (above >= 8) top = above
+          }
+        }
+        let shifted = false
+        const root = panelNode
+        if (root != null && typeof root.getBoundingClientRect === 'function'
+          && view != null && typeof view.getComputedStyle === 'function') {
+          try {
+            shifted = view.getComputedStyle(root).transform !== 'none'
+          } catch (error) {
+            shifted = false
+          }
+        }
+        if (shifted === true) {
+          const rootRect = root.getBoundingClientRect()
+          left -= parseFloat(rootRect.left)
+          top -= parseFloat(rootRect.top)
+        }
+        setPlace(function (previous) {
+          if (previous.left === left && previous.top === top) return previous
+          return { left: left, top: top }
+        })
+        return undefined
+      }, [open])
+      const close = function () { setOpen(false) }
+      const pickAt = function (at) {
+        const option = options[at]
+        if (option == null) return
+        if (option.disabled === true) return
+        close()
+        props.onPick(option.value)
+      }
+      /* 键盘只在可用项之间走：禁用项列出来是给读者看的，不是给他选的。 */
+      const moveBy = function (delta) {
+        setHighlight(function (previous) {
+          const usable = []
+          for (let i = 0; i < options.length; i += 1) {
+            if (options[i] != null && options[i].disabled !== true) usable.push(i)
+          }
+          if (usable.length === 0) return -1
+          let at = usable.length - 1
+          for (let i = 0; i < usable.length; i += 1) {
+            if (usable[i] === previous) { at = i; break }
+          }
+          const next = Math.min(usable.length - 1, Math.max(0, at + delta))
+          const wrapped = delta > 0 && at === usable.length - 1 ? 0 : (delta < 0 && at === 0 ? usable.length - 1 : next)
+          return usable[wrapped]
+        })
+      }
+      const onKey = function (event) {
+        if (open !== true) return
+        const key = event != null ? event.key : null
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          moveBy(key === 'ArrowDown' ? 1 : -1)
+        } else if (key === 'Enter') {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (highlight >= 0) pickAt(highlight)
+        } else if (key === 'Escape') {
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          close()
+        }
+      }
+      const toggle = function () {
+        if (off === true) return
+        if (open === true) { close(); return }
+        let at = 0
+        for (let i = 0; i < options.length; i += 1) {
+          if (options[i] != null && options[i].value === props.value) { at = i; break }
+        }
+        setHighlight(at)
+        setOpen(true)
+      }
+      const rows = options.map(function (option, at) {
+        const one = option == null ? {} : option
+        const picked = one.value === props.value
+        const full = one.title != null && one.title.length > 0 ? one.title : text(one.label)
+        return h('button', {
+          key: 'o:' + text(one.value), type: 'button',
+          className: 'dsh-git-lfsel-item'
+            + (picked === true ? ' dsh-git-lfsel-item-on' : '')
+            + (at === highlight ? ' dsh-git-lfsel-item-hl' : '')
+            + (one.disabled === true ? ' dsh-git-lfsel-item-off' : ''),
+          title: full,
+          disabled: one.disabled === true,
+          onClick: function (event) { stopEvent(event); pickAt(at) },
+          onMouseEnter: function () { setHighlight(at) },
+        },
+          h('span', { key: 'm', className: 'dsh-git-lfsel-mark' }, picked === true ? '✓' : ''),
+          h('span', { key: 'n', className: 'dsh-git-lfsel-name' }, text(one.label)),
+          text(one.note).length > 0
+            ? h('span', { key: 's', className: 'dsh-git-lfsel-note' }, text(one.note))
+            : null)
+      })
+      /* 触发器：前缀格（「仓库：」/「工作树：」）+ 当前项的短标签 + caret。整枚控件
+         就是一个 button，点任何一处都开合（原生 select 只有数字能点的那一版教训）。 */
+      const why = off === true && text(props.note).length > 0 ? text(props.note) : text(props.hint)
+      /* 类名多挂一个 dsh-git-scope（触发器多挂 dsh-git-scope-btn）：这一族与「作者 /
+         时间 / 分支范围」那些**筛选器**共用 .dsh-git-lf 的观感，但它们不是筛选 ——
+         换的是「这一页对着哪个仓库 / 工作区」，不是「筛掉哪些提交」。测试按类名认
+         「筛选器有几个、第一个是谁」时（gp37/gp40），这个标记就是那道分界线。 */
+      return h('label', {
+        className: 'dsh-git-lf dsh-git-scope',
+        title: why,
+        ref: function (node) { wrap.node = node },
+      },
+        h('button', {
+          type: 'button', className: 'dsh-git-lfsel-btn dsh-git-scope-btn',
+          style: props.widthStyle,
+          title: off === true ? why : text(props.title),
+          disabled: off === true,
+          onClick: toggle,
+          onKeyDown: onKey,
+        },
+          h('span', { key: 'k', className: 'dsh-git-lf-k' }, text(props.field) + '：'),
+          text(props.label),
+          h('span', { key: 'c', className: 'dsh-git-lf-caret' }, h(Icon, { name: 'down', size: 10 }))),
+        open === true
+          ? h('div', {
+              key: 'panel', className: 'dsh-git-lfsel',
+              style: { left: String(place.left) + 'px', top: String(place.top) + 'px' },
+              ref: function (node) { box.node = node },
+              onKeyDown: onKey,
+              /* 面板垫在 label 里，点面板空白处的那下会被 label 转发给触发器 ——
+                 一律拦掉这个转发（否则点空白就把面板关了）。 */
+              onClick: function (event) {
+                stopEvent(event)
+                if (event != null && typeof event.preventDefault === 'function') event.preventDefault()
+              },
+            },
+              h('div', { key: 'list', className: 'dsh-git-lfsel-list' }, rows))
+          : null)
+    }
+
     /* ── 远程签出的二选一确认框（qc-overlay 里那块 qc-box）──
 
        右键「远程」组的分支点「签出」、本地同名分支已存在时开它。两个出口都切到
@@ -3276,6 +3492,148 @@
           })
       }
 
+      /* ── worktree 行右键的四个就地动作（25-worktree.js v1.5）──
+
+         共同事实：**执行目录 = 被右键的那一行**（请求里的 repo 是那个工作区目录），
+         生效仓库默认一动不动 —— 两个例外写在下面（去变更页提交、反向提交撞冲突）。
+         双侧读缓存失效是宿主的活（68-detail.js 的 panelMutate）：请求里带 appliedRepo，
+         宿主把执行目录与生效仓库两侧一起作废 —— 否则切完分支行上的小字、推完 ↑ 徽章
+         都还是旧账，读者会以为没生效并重复点。
+
+         三个提交动作（soft / revert / drop）汇成一个入口：块只递 {kind, path, head}
+         （head 是行上那份 HEAD，撤销与丢弃拿它当防呆 expect），这里发对应的 RPC、把
+         成败折成块内 note 的 {ok, text} —— 答复永远 resolve，不把 RPC 的失败原样抛给
+         块（块只画 note，不做第二次折话）。 */
+      const worktreeCommitAction = function (fields) {
+        const repo = text(fields != null ? fields.path : '')
+        const head = text(fields != null ? fields.head : '')
+        const kind = text(fields != null ? fields.kind : '')
+        const request = base(repo)
+        if (appliedRepo.length > 0 && appliedRepo !== repo) request.appliedRepo = appliedRepo
+        const short = hashShort(head)
+        const done = function (reply) {
+          bump()
+          if (kind === 'soft') {
+            const staged = reply != null && typeof reply.stagedCount === 'number' ? reply.stagedCount : -1
+            return {
+              ok: true,
+              text: '已撤销 ' + short + ' 这一条提交：分支退回上一条，那个工作区里的文件一个字节没动，改动都在暂存区'
+                + (staged >= 0 ? '（暂存区里现在有 ' + String(staged) + ' 项）' : '') + '。',
+            }
+          }
+          if (kind === 'drop') {
+            const preHead = reply != null ? text(reply.preHead) : ''
+            return {
+              ok: true,
+              text: '已丢弃 ' + short + ' 这一条提交（连同它带来的改动）。误丢可以在 reflog 里找回（约 30 天）：'
+                + (preHead.length > 0 ? 'git reset --hard ' + preHead : 'git reflog 里找它'),
+            }
+          }
+          return { ok: true, text: '已为 ' + short + ' 反向提交一条（历史不改，新增的那条内容正好抵消它）。' }
+        }
+        const failed = function (failure) {
+          bump()
+          /* 反向提交撞上冲突 = git 把现场留在那个工作区里，而面板的「正在还原 / 继续 /
+             中止」横幅只对**生效仓库**说话（sequencer 读数来自面板快照）。所以这一条
+             是「动作失败也要切上下文」的例外：把它切到生效位置并跳到变更页，让读者在
+             那里看到横幅。判据：答复不是 ok 且 git 说它停在半成品里（宿主 git/sequence
+             在失败答复上补的 sequencer 一格）；那一格压根读不到（运输层失败、旧宿主）
+             就按「可能停在半成品」保守处理 —— 切过去只会让读者多看一眼，不会害他。 */
+          if (kind === 'revert') {
+            const reply = failure != null ? failure.reply : undefined
+            const stuck = reply == null || text(reply.sequencer).length > 0
+            if (stuck === true && repo.length > 0) {
+              setDiffTarget(null)
+              setMergeTarget(null)
+              setAllDiffOpen(false)
+              setTab('changes')
+              repoSingle('changes', repo)
+            }
+          }
+          return { ok: false, text: failureText(failure) }
+        }
+        if (kind === 'soft') {
+          return rpc('git/soft-undo', Object.assign(request, { expect: head }), '撤销提交失败')
+            .then(done, failed)
+        }
+        if (kind === 'drop') {
+          /* headParent：丢的永远是 HEAD 那一条，退到 HEAD^ 由宿主现解（客户端手上只有
+             清单里的 HEAD，算不出父提交）。expect 仍是行上那份 HEAD —— 防呆照旧。 */
+          return rpc('git/drop', Object.assign(request, { headParent: true, expect: head }), '丢弃提交失败')
+            .then(done, failed)
+        }
+        return rpc('git/sequence', Object.assign(request, { op: 'revert', action: 'start', target: head }), '反向提交失败')
+          .then(done, failed)
+      }
+
+      /* 「去变更页提交…」：切到变更页 + 把生效仓库切到那个工作区（repoSingle，内含
+         applyRepo 的整套重置与 git/repo-applied-save 落盘）。**另外必须清掉面板勾选
+         账本里「不带仓库前缀」的那一层**：那本账的键规矩是「单仓库视图裸键、多仓库分组
+         带仓库前缀」，而 applyRepo 切仓库时不清这本账 —— 于是切过去以后，上一个仓库攒
+         的裸键勾选会就地变成新仓库的勾选，读者从没勾过的文件会被提交。**git 的索引/
+         暂存一个字节不动**：那是真 git 状态，动了就是删读者的活。
+
+         点的正好是当前生效仓库时 repoSingle 原地返回（不重复切、不重置视图），这里补
+         一次 bump 让它重读 —— 「去提交」这个手势的承诺是「按这个仓库重新看一遍」。 */
+      const worktreeOpenChanges = function (path) {
+        const at = text(path)
+        setChecked(function (previous) {
+          const next = {}
+          for (const key in previous) {
+            if (Object.prototype.hasOwnProperty.call(previous, key) !== true) continue
+            /* 带 \u001f 的是分组仓库的键（别的仓库的提交没有发生，原样留着）；不带
+               前缀的那一层属于「上一个生效仓库」，跳过去之后就没有意义了。 */
+            if (key.indexOf('\u001f') >= 0) next[key] = previous[key]
+          }
+          return next
+        })
+        setDiffTarget(null)
+        setMergeTarget(null)
+        setAllDiffOpen(false)
+        setTab('changes')
+        if (at === appliedRepo) { bump(); return }
+        repoSingle('changes', at)
+      }
+
+      /* 「推送…」：复用顶栏 ↑ 那条两段式确认路（openPushConfirm → git/push-preview →
+         点「推送」才 git/push），执行目录 = 这个工作区。数据前提：猜远端要读「这个目录
+         的分支数据」，而面板那本账（repoRefs）通常只对生效仓库有 —— 所以打开确认框
+         之前先补读一份记进同一本账；读不到也记成 ok:false，框里那句「读不到分支数据，
+         无法判断往哪个远端推」就是这时该说的话（不硬猜）。 */
+      const worktreePush = function (path, branch) {
+        const repo = text(path)
+        const name = text(branch)
+        if (repo.length === 0 || name.length === 0) return
+        if (repo === appliedRepo) {
+          ctxPush(name, '')
+          return
+        }
+        const known = repoRefs[repo]
+        if (known != null && known.ok === true) {
+          ctxPush(name, repo)
+          return
+        }
+        callHost('git/refs', base(repo)).then(function (data) {
+          setRepoRefs(function (previous) {
+            const next = Object.assign({}, previous)
+            next[repo] = data
+            return next
+          })
+          /* 刚读到的这一份直接交给 ctxPush：本帧闭包里那本 repoRefs 还是旧的，等它
+             重渲染就等于把「猜远端」退化成「读不到分支数据」（ctxPush 会因此不发框）。 */
+          ctxPush(name, repo, data)
+        }, function (failure) {
+          console.error('dsh-git-idea: could not read refs of ' + repo, failureText(failure))
+          const missing = { ok: false, local: [], current: [], remote: [] }
+          setRepoRefs(function (previous) {
+            const next = Object.assign({}, previous)
+            next[repo] = missing
+            return next
+          })
+          ctxPush(name, repo, missing)
+        })
+      }
+
       /* 两块侧栏的属性包：组件本身由 RefTree / ChangesPane 用 h() 挂（RepoSwitcher 有
          自己的 useState —— 当函数直接调会把它的钩子混进父组件的钩子序列，换页时数量
          一变就是坏状态）。 */
@@ -4613,11 +4971,15 @@
          --set-upstream-to=<remote>/<branch> <本地分支>）与取消（{name, unset:true}，
          --unset-upstream）。成功后 bump 刷新 refs、提示条说绑到了哪；失败把层关掉、
          错误条说 git 的原话 —— 覆盖层把提示位也盖住了，留着层错误就看不见。 */
-      const upstreamOfBranch = function (branch, repo) {
+      const upstreamOfBranch = function (branch, repo, refsOverride) {
         /* 这个分支现在的上游，从树用的同一份 refs 数据里读（单仓库树是 refs，
            多选分组树是 repoRefs 按仓库那几份）。读不到（还没读到 / 那份失败）返回
-           null —— 「取消跟踪」不禁用，让 git 用它的原话再挡一次。 */
-        const data = text(repo).length > 0 ? repoRefs[repo] : refs
+           null —— 「取消跟踪」不禁用，让 git 用它的原话再挡一次。
+           refsOverride：调用点手上那份更新的分支数据（worktree 行右键「推送…」刚补
+           读过），不传就是原来的读法。 */
+        const data = refsOverride != null
+          ? refsOverride
+          : (text(repo).length > 0 ? repoRefs[repo] : refs)
         if (data == null || data.ok !== true || !Array.isArray(data.local)) return null
         for (let i = 0; i < data.local.length; i += 1) {
           const row = data.local[i]
@@ -4836,7 +5198,12 @@
         setPushConfirm(function (previous) {
           return Object.assign({}, previous, { running: true, error: '' })
         })
-        rpc('git/push', Object.assign({}, base(state.repo), payload), '推送失败').then(function () {
+        /* 推的是哪一本仓库的缓存要一起管：执行目录不是生效仓库时（worktree 行右键的
+           「推送…」）把生效仓库递下去，宿主两侧一起失效 —— 否则推完 ↑ 徽章、上游小字
+           都还是旧账（68-detail.js 的 panelMutate 那条「双侧失效」）。 */
+        const pushRequest = Object.assign({}, base(state.repo), payload)
+        if (state.repo !== appliedRepo && appliedRepo.length > 0) pushRequest.appliedRepo = appliedRepo
+        rpc('git/push', pushRequest, '推送失败').then(function () {
           bump()
           if (state.note.length > 0) setOkNote(state.note)
           closePushConfirm()
@@ -5031,9 +5398,14 @@
           框（openPushConfirm），真正的推送在读者点「推送」之后由 pushConfirmRun
           发 —— 命令与从前一次不差，只是隔了一道确认。不弹框的「直接推送 / 强制
           推送」走下面的 ctxPushDirect。 */
-      const ctxPush = function (name, repo) {
-        const data = text(repo).length > 0 ? repoRefs[repo] : refs
-        const upstream = upstreamOfBranch(name, repo)
+      /* refsOverride：调用点手上有更新的那份分支数据时直接交给它（worktree 行右键的
+         「推送…」刚补读过那个目录的 refs，而本闭包里的 repoRefs 还是上一帧的 —— 不等
+         一次重渲染，猜远端要的答案就在手里）。不传就是原来的读法，一字不变。 */
+      const ctxPush = function (name, repo, refsOverride) {
+        const data = refsOverride != null
+          ? refsOverride
+          : (text(repo).length > 0 ? repoRefs[repo] : refs)
+        const upstream = upstreamOfBranch(name, repo, refsOverride)
         /* null 是「refs 这份读数根本没读到」：上游与远端都无从判断，说清楚原因比
            硬挑一个远端（可能挑错、还 -u 改绑）诚实。 */
         if (upstream === null) {
@@ -6009,6 +6381,139 @@
         },
       })
 
+      /* ── 「仓库」「工作树」两个下拉（PRD 方案 A：语义 = 该页左栏那一次单击）──
+         历史页放在这条搜索工具条最前面、变更页放进页头那一行（视图开关旁边）。数据
+         只用面板已经加载的那几份（shownRepos + worktrees + refs），**不发新读数**：
+         仓库清单本来就在面板首帧之后落地，worktree 清单那条读 effect 的依赖是
+         [appliedRepo, repoOk, freshAt, props.ready]、不分 tab，两页都白拿。
+         空态/不可用一律以「置灰 + 悬停说清」呈现（禁用不是藏起来）：
+           · 只有一个仓库：照旧显示当前那一个，置灰并说明没有可切换的第二个；
+           · worktree 清单读取中 / 读取失败 / 空清单：置灰 + 三种原因各一句；
+           · 折叠态与此无关：折叠只是收起块里的行，这两本账一直读着；
+           · 当前项是 prunable 行：照旧标出来（行尾小字写「目录已丢失」）；变更页那种
+             「切过去看改动」的语义下它不可选，历史页按分支过滤仍可选（只改历史视图，
+             一个字节不碰 git）。
+         窄宽时让位走这条工具条的既有单行惯例：触发器是 flex:0 1 auto + 省略号
+         （.dsh-git-lfsel-btn），先挤窄自己，不换行、不把后面的同步键推下去。
+         语义两页各一半（见各自 onPick）：历史页选工作树 = pickBranch（**不切生效
+         仓库**）；变更页选工作树 = repoSingle（切生效仓库）。 */
+      const repoLabelsNow = repoLabelMap(shownRepos)
+      const repoPickOptions = []
+      for (let i = 0; i < shownRepos.length; i += 1) {
+        const path = text(shownRepos[i])
+        if (path.length === 0) continue
+        repoPickOptions.push({
+          value: path,
+          label: repoShortName(repoLabelsNow, path),
+          title: path,
+          note: path === effectiveRepo ? '当前' : '',
+        })
+      }
+      const wtRowsNow = worktrees != null && worktrees.ok === true && Array.isArray(worktrees.worktrees) ? worktrees.worktrees : []
+      const worktreePickOptions = function (repoModeOn) {
+        const options = []
+        for (let i = 0; i < wtRowsNow.length; i += 1) {
+          const one = wtRowsNow[i]
+          if (one == null || one.bare === true) continue
+          const path = text(one.path)
+          if (path.length === 0) continue
+          const branch = one.detached === true ? '' : text(one.branch)
+          const prunable = one.prunable === true
+          const locked = one.locked === true
+          const sub = branch.length > 0 ? branch : (one.detached === true ? '游离 HEAD' : '——')
+          options.push({
+            value: path,
+            label: repoBaseName(path),
+            title: path + '\n分支 ' + sub + (prunable ? '\n目录已丢失（git 里的登记还在）' : '')
+              + (locked ? '\n已锁定' + (text(one.lockReason).length > 0 ? '：' + text(one.lockReason) : '') : ''),
+            note: sub + (prunable ? ' · 目录已丢失' : ''),
+            /* 变更页（repoModeOn）：目录已丢失的工作区切过去也看不了改动 —— 与左栏那
+               一行「不可点」同一本账；历史页：过滤是一个分支名，目录丢了不影响这件事，
+               只有「没有分支可过滤」（游离 HEAD）才禁。 */
+            disabled: repoModeOn === true ? prunable : branch.length === 0,
+          })
+        }
+        return options
+      }
+      const pickLabelOf = function (options, value, cap) {
+        let label = ''
+        for (let i = 0; i < options.length; i += 1) {
+          if (options[i].value === value) { label = options[i].label; break }
+        }
+        return label.length > cap ? label.slice(0, cap) + '…' : label
+      }
+      const worktreePickNote = function () {
+        if (worktrees == null) return '正在读取 worktree…'
+        if (worktrees.ok !== true) return '读不到 worktree 清单（这里可能不是 git 仓库）'
+        if (wtRowsNow.length === 0) return '没有通过 git worktree 添加的工作区（主目录不算）'
+        return ''
+      }
+      const repoPickOf = function (pane) {
+        const value = text(effectiveRepo)
+        const label = pickLabelOf(repoPickOptions, value, 12)
+        return h(ScopeSelect, {
+          key: 'f:repo',
+          field: '仓库',
+          options: repoPickOptions,
+          value: value,
+          label: label.length > 0 ? label : (value.length > 0 ? repoBaseName(value) : '——'),
+          title: value,
+          hint: '这一页对着哪个仓库：与左栏仓库行单击同一件事（切生效仓库，历史 / 变更 / 提交都跟着换）',
+          note: repoPickOptions.length <= 1 ? '这个工作区只有一个仓库 —— 没有可切换的第二个' : '',
+          disabled: repoPickOptions.length <= 1,
+          widthStyle: lfWidth(label.length > 0 ? label : '仓库', 96),
+          onPick: function (path) { repoSingle(pane, path) },
+        })
+      }
+      const wtPickOf = function (pane, repoModeOn) {
+        const options = worktreePickOptions(repoModeOn)
+        /* 当前项：仓库模式按路径（path == 生效仓库，与块里 ● 的判法同源）；历史模式
+           按分支（那个工作区站着的分支 == 历史正过滤的分支，与块里 ● 同一个值）。 */
+        let currentPath = ''
+        for (let i = 0; i < wtRowsNow.length; i += 1) {
+          const one = wtRowsNow[i]
+          if (one == null || one.bare === true) continue
+          const path = text(one.path)
+          if (repoModeOn === true) {
+            if (path === effectiveRepo) { currentPath = path; break }
+            continue
+          }
+          if (one.detached === true) continue
+          if (text(one.branch).length > 0 && text(one.branch) === activeRef) { currentPath = path; break }
+        }
+        const label = pickLabelOf(options, currentPath, 14)
+        return h(ScopeSelect, {
+          key: 'f:wt',
+          field: '工作树',
+          options: options,
+          value: currentPath,
+          label: label.length > 0 ? label : '全部',
+          title: currentPath.length > 0 ? currentPath : '（没有选中工作树）',
+          hint: repoModeOn === true
+            ? '把生效仓库切到哪个工作区：与左栏 worktree 行单击同一件事（变更列表跟着换仓库）'
+            : '按哪个工作区的分支过滤历史：与左栏 worktree 行单击同一件事（只改历史视图 —— 不 checkout、不切分支、不切生效仓库）',
+          note: worktreePickNote(),
+          disabled: options.length === 0,
+          widthStyle: lfWidth(label.length > 0 ? label : '工作树', 110),
+          onPick: function (path) {
+            if (repoModeOn === true) { repoSingle(pane, path); return }
+            for (let i = 0; i < wtRowsNow.length; i += 1) {
+              const one = wtRowsNow[i]
+              if (one != null && text(one.path) === path) {
+                /* 与块里行单击同一个表达式：多选分组时先收拢回单仓库（pickBranch 的
+                   那个 repo 参数），单仓库时不带仓库、只 setActiveRef。 */
+                pickBranch(logSel.length > 0 ? effectiveRepo : '', text(one.branch))
+                return
+              }
+            }
+          },
+        })
+      }
+      const logRepoPick = repoPickOf('log')
+      const logWtPick = wtPickOf('log', false)
+      const changesRepoPick = repoPickOf('changes')
+      const changesWtPick = wtPickOf('changes', true)
+
       /* IDEA's arrangement of this strip: what you filter with on the left,
          what you do with the result on the right. */
       /* 提示亮着时整条工具条带一档 dsh-git-tools-busy：右端簇多了一行「搜索中…」，
@@ -6018,6 +6523,8 @@
       const toolbar = h('div', {
         className: 'dsh-git-tools' + (logBusy !== null ? ' dsh-git-tools-busy' : ''),
       },
+        logRepoPick,
+        logWtPick,
         searchBox,
         h('button', {
           key: 're', type: 'button', className: 'dsh-git-lf-flag' + (regexSearch === true ? ' dsh-git-lf-on' : ''),
@@ -6195,6 +6702,12 @@
       const viewSwitch = needsSetup || tab !== 'changes' ? null : h('span', {
         key: 'views', className: 'dsh-git-viewbar',
       },
+        /* 变更页那两只「仓库 / 工作树」下拉（PRD 方案 A）：与这一行的视图开关、「全部
+           差异」同一排 —— 它们回答的是同一个问题「这一页现在对着哪个仓库 / 工作区」，
+           所以和「这一页怎么读」放在一起。语义与左栏那一次单击逐字一致：选仓库 =
+           切生效仓库，选工作树 = 把生效仓库切到那个工作区（repoSingle）。 */
+        changesRepoPick,
+        changesWtPick,
         h('span', { key: 'capsule', className: 'dsh-git-cviews' },
           viewButton('tree', '树', '文件树视图：按目录折叠'),
           viewButton('flat', '扁平', '扁平文件视图：每个文件一行，名字在前、目录压暗，按路径排序')),
@@ -6605,6 +7118,18 @@
                统一发 git/worktree-remove + bump 重读；清单刷新全靠 bump，块自己
                不再按答复清单刷一遍。 */
             onWorktreeRemove: worktreeRemove,
+            /* ── v1.5 四个就地动作（80-panel.js 上面那三个闭包）──
+               sessionId：块里的分支切换器浮层要它（BranchPicker 的每条请求都带会话）；
+               sequencer：半成品现场只对生效仓库有读数，块据此把「已推送到远端 /
+                   半成品」那几格灰掉（非生效仓库的现场由宿主在写路径里拒）；
+               onWorktreeCommitAction / onWorktreeOpenChanges / onWorktreePush：撤销·
+               反向·丢弃 / 跳去变更页 / 推送。三个提交动作答复 {ok, text}，块写进自己的
+               note 格（与清除的成败报账同一落点）。 */
+            sessionId: sessionId,
+            sequencer: sequencer,
+            onWorktreeCommitAction: worktreeCommitAction,
+            onWorktreeOpenChanges: worktreeOpenChanges,
+            onWorktreePush: worktreePush,
           },
           groups: changeGroups,
           onRepoSingle: function (path) { repoSingle('changes', path) },
@@ -6913,6 +7438,16 @@
                    worktreeRemove —— 游离 / 目录已失联的行右键、块头「…」一键清除
                    都走它（git/worktree-remove + bump 重读）。 */
                 onWorktreeRemove: worktreeRemove,
+                /* v1.5 的四个就地动作：与变更页同一组闭包（撤销·反向·丢弃 /
+                   跳去变更页 / 推送）。历史页这里**不给** onPickWorktree —— 那一条
+                   从左栏单击到右键的「去变更页提交…」是一条显式的跨页手势，由
+                   worktreeOpenChanges 自己做切页 + 切仓库，不必让块以为自己是仓库
+                   模式的块（那会改掉行单击的语义）。 */
+                sessionId: sessionId,
+                sequencer: sequencer,
+                onWorktreeCommitAction: worktreeCommitAction,
+                onWorktreeOpenChanges: worktreeOpenChanges,
+                onWorktreePush: worktreePush,
               },
               groups: logSel.length > 0 ? logSel.map(function (repo) {
                 return { repo: repo, refs: repoRefs[repo] === undefined ? null : repoRefs[repo] }

@@ -1376,6 +1376,16 @@ async function panelMutate(input, argv, options) {
      gating on exitCode === 0 would leave the panel showing the pre-conflict
      state and hide the very banner that gets the user out of it. */
   invalidateRepo(requested !== undefined ? requested : result.cwd)
+  /* ── 双侧失效：执行目录 + 生效仓库 ──
+     worktree 行上的四个就地动作（切分支 / 撤销提交 / 去变更页提交 / 推送，
+     25-worktree.js v1.5）都在**被右键的那个工作区目录**里执行，而面板显示的
+     worktree 清单与 refs 是按**生效仓库**路径读缓存（60-reads.js 的缓存键是
+     「仓库路径 + 标签」）—— 只失效执行目录那一格的话，切完分支行上的小字、
+     推完 ↑ 徽章都还是旧账，读者会以为没生效并重复点。请求里带了 appliedRepo
+     且与执行目录不同时一并作废；不带这个字段的既有调用方一个字节不变（它们
+     执行目录就是生效仓库，上面那一句已经够了）。 */
+  const applied = input != null && isStr(input.appliedRepo) ? input.appliedRepo.trim() : ''
+  if (applied.length > 0 && applied !== requested && applied !== result.cwd) invalidateRepo(applied)
   return {
     ok: result.exitCode === 0, repo: result.cwd, stdout: result.stdout,
     stderr: result.stderr, exitCode: result.exitCode, command: result.command,

@@ -30,6 +30,10 @@
 
 const SQUASH_STDOUT_MAX = 2000
 
+/* sequencer 半成品的四种现场在「命令」页与错误条里的中文名（rewordRun 与
+   softUndoRun 共用这一份：同一个现场在两处说成两个词，读者会以为它们不是一回事）。 */
+const SEQ_BUSY_LABELS = { 'cherry-pick': '拣选', 'revert': '还原', 'merge': '合并', 'rebase': '变基' }
+
 /* desc：这次 RPC 在「命令」页（77-cmdrec.js）里的中文名，由 80-rpc.js 的调用点传入，
    一路转给内部每次真正的 git 执行（压缩是多步改写，每一步都记，归属同一个名字）。 */
 async function squashRun(input, desc) {
@@ -130,9 +134,15 @@ async function squashRun(input, desc) {
  *      reflog 里还有约 30 天，`git reset --hard <preHead>` 是唯一的找回通道，必须
  *      随成功一起送到读者眼前。 */
 async function dropRun(input, desc) {
-  const base = input != null && isStr(input.base) ? input.base.trim() : ''
+  let base = input != null && isStr(input.base) ? input.base.trim() : ''
   const expect = input != null && isStr(input.expect) ? input.expect.trim() : ''
-  if (base.length === 0) return { ok: false, error: 'a base commit is required' }
+  /* base 的第二种来路（headParent）：worktree 行右键的「丢弃这次提交及其改动」丢的
+     永远是 HEAD 那一条，而客户端手上只有 worktree 清单里的 HEAD —— 算不出 HEAD^。
+     为一个 hash 多发一次读不如让 git 顺手多跑一条 rev-parse，所以带 headParent 时
+     base 在防呆之后由 HEAD^ 现解（见下面的第 1.5 步）。带 base 的老调用方（历史页
+     「批量删除提交」）逐字节不变。 */
+  const headParent = input != null && input.headParent === true
+  if (base.length === 0 && headParent !== true) return { ok: false, error: 'a base commit is required' }
   const args = argsFor(input)
 
   /* 1. 防呆 + 删除前 HEAD：一次 rev-parse 两用（比对 expect、成功答复里的找回位置）。 */
@@ -147,6 +157,19 @@ async function dropRun(input, desc) {
       ok: false, error: 'head-moved', repo: args.repo || null,
       stderr: '删除前的 HEAD 是 ' + preHead.slice(0, 12) + '，现在已经是别的提交（期望 ' + expect.slice(0, 12)
         + '）—— 列表读数过期了。重新读一次再选，没有做任何改动。',
+    }
+  }
+
+  /* 1.5 只丢 HEAD 这一条（headParent）时，退回的位置由 git 现答：HEAD^ 读不到就是
+     根提交 —— 退无可退，一个字节都不动（与 git/soft-undo 的第二步同一句人话）。 */
+  if (base.length === 0) {
+    const parent = await git(args, ['rev-parse', 'HEAD^'], null, {})
+    base = parent.stdout.trim()
+    if (parent.exitCode !== 0 || base.length === 0) {
+      return {
+        ok: false, error: 'is-root', repo: args.repo || null,
+        stderr: '这是这条分支上的第一条提交（根提交），没有可以退回去的位置 —— 没有做任何改动。',
+      }
     }
   }
 
@@ -176,6 +199,93 @@ async function dropRun(input, desc) {
   const reset = await panelMutate(input, ['reset', '--hard', base], { desc: desc })
   if (reset.ok !== true) return reset
   return Object.assign({}, reset, { preHead: preHead })
+}
+
+/* ── git/soft-undo：分支指针退回 HEAD 的上一条，暂存区与工作区一个字节不动 ──
+ *
+ * worktree 行右键「撤销最后一次提交（改动留在暂存区）」的执行体（客户端
+ * 25-worktree.js v1.5 的「还原本地提交」主项）。现有三条改写路都不是这件事：
+ * git/squash 是 soft reset **之后立刻** commit，git/drop 是 hard reset —— 没有
+ * 一条「只挪分支指针」的裸 soft reset，所以这里新增一条。安全骨架照 squashRun /
+ * dropRun 立好的那套，顺序一条不能换：
+ *
+ *   1. 防呆：expect 是客户端读数时看到的 HEAD，先 rev-parse 比对（允许短 hash 前缀，
+ *      同 squashRun）；对不上说明列表读数过期（HEAD 已经被别的窗口/终端动了），
+ *      拒绝，一个字节不动。
+ *   2. 退到哪里：HEAD^ 由 git 现答。读不到 = 根提交 / 空仓库，退无可退，拒绝并说清
+ *      （不自己拼 hash，也不猜父提交）。
+ *   3. sequencer 半成品：.git 里有 cherry-pick / revert / merge / rebase 的现场就先
+ *      拒 —— 在别人的进行时上再挪分支指针，只会把两个现场搅在一起。
+ *   4. 动手：`git reset --soft <HEAD^>`。不动索引与工作区正是它与 drop 的全部差别，
+ *      所以这一条**不需要**身份预检（不创建提交），也**不需要**干净检查（脏树照样安全：
+ *      读者的改动本来就在暂存区/工作区里，soft reset 一个都不碰）。
+ *   5. 成功答复点名「暂存区里现在有 N 项」：下一次提交会带上什么，这句话比任何说明
+ *      都直接。N = status --porcelain 里索引行列非空、非未跟踪的行数（与 squash/drop
+ *      的干净检查同一把刀）。
+ *
+ * 双侧失效（面板按生效仓库缓存 worktree 清单与 refs，而这条命令在被右键的工作区里
+ * 执行）由 panelMutate 统一做 —— 请求里带 appliedRepo 就一并作废，见 68-detail.js。
+ */
+async function softUndoRun(input, desc) {
+  const expect = input != null && isStr(input.expect) ? input.expect.trim() : ''
+  const args = argsFor(input)
+
+  /* 1. 防呆 + 撤销前的 HEAD（答复里说「撤销的是哪一条」要用它）。 */
+  const head = await git(args, ['rev-parse', 'HEAD'], null, {})
+  const preHead = head.stdout.trim()
+  if (head.exitCode !== 0 || preHead.length === 0) {
+    return { ok: false, error: 'no-head', repo: args.repo || null, stderr: head.stderr, noGit: gitMissing(head) }
+  }
+  if (expect.length > 0 && preHead !== expect && preHead.indexOf(expect) !== 0) {
+    return {
+      ok: false, error: 'head-moved', repo: args.repo || null,
+      stderr: '撤销前的 HEAD 是 ' + preHead.slice(0, 12) + '，现在已经是别的提交（期望 ' + expect.slice(0, 12)
+        + '）—— 列表读数过期了。重新读一次再点，没有做任何改动。',
+    }
+  }
+
+  /* 2. 退到哪里：HEAD^ 由 git 现答（不拼 hash、不猜）。 */
+  const parent = await git(args, ['rev-parse', 'HEAD^'], null, {})
+  const target = parent.stdout.trim()
+  if (parent.exitCode !== 0 || target.length === 0) {
+    return {
+      ok: false, error: 'is-root', repo: args.repo || null,
+      stderr: '这是这条分支上的第一条提交（根提交），没有可以退回去的位置 —— 没有做任何改动。',
+    }
+  }
+
+  /* 3. sequencer 空闲：拣选 / 还原 / 合并 / 变基的半成品现场一个都不能有。 */
+  const busyOp = await sequencerBusy(args)
+  if (busyOp.length > 0) {
+    const said = SEQ_BUSY_LABELS[busyOp] !== undefined ? SEQ_BUSY_LABELS[busyOp] : busyOp
+    return {
+      ok: false, error: 'sequencer-busy', repo: args.repo || null,
+      stderr: '这个工作区里还有没做完的「' + said + '」（.git 里有它留下的现场）—— 先把它继续完或中止掉，再来撤销提交。没有做任何改动。',
+    }
+  }
+
+  /* 4. soft reset：只挪分支指针。base 前不放 '--'（同 squashRun / dropRun 的理由：
+     git 把 '--' 之后的一切当 pathspec，`reset --soft -- <sha>` 会被拒）。 */
+  const reset = await panelMutate(input, ['reset', '--soft', target], { desc: desc })
+  if (reset.ok !== true) return reset
+
+  /* 5. 暂存区里现在有几项：索引行列非空、且不是未跟踪的行数（'??' 是未跟踪，
+     剩下的 M/A/D/R/C/U 都是「下一次提交会带上」的路径）。读不动就答 -1，客户端
+     那一句改成不带数字的说法 —— 撤销本身已经成功，一次附属读数失败不许反悔。 */
+  const status = await gitC(args, ['--no-optional-locks', '-c', 'core.quotePath=false',
+    'status', '--porcelain', '--untracked-files=normal'], null, { maxBytes: SQUASH_STDOUT_MAX })
+  let stagedCount = -1
+  if (status.exitCode === 0) {
+    stagedCount = 0
+    const rows = status.stdout.split('\n')
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]
+      if (row.length < 2) continue
+      if (row.charAt(0) === '?' || row.charAt(0) === ' ') continue
+      stagedCount += 1
+    }
+  }
+  return Object.assign({}, reset, { preHead: preHead, newHead: target, stagedCount: stagedCount })
 }
 
 /* ── git/quick：跑读者自定义的一条命令行 ──
@@ -694,7 +804,6 @@ async function rewordRun(input, desc) {
   /* 3. sequencer 空闲：拣选/还原/合并/变基的半成品现场一个都不能有。 */
   const busyOp = await sequencerBusy(args)
   if (busyOp.length > 0) {
-    const SEQ_BUSY_LABELS = { 'cherry-pick': '拣选', 'revert': '还原', 'merge': '合并', 'rebase': '变基' }
     const said = SEQ_BUSY_LABELS[busyOp] !== undefined ? SEQ_BUSY_LABELS[busyOp] : busyOp
     return {
       ok: false, error: 'sequencer-busy', repo: args.repo || null,

@@ -44,6 +44,11 @@
       const upstream = text(row.upstream)
       const where = text(props.where)
       const when = branchRelative(row.committedAt)
+      /* 已被别的工作区占着的本地分支（props.taken = 那个工作区的绝对路径）：行本身
+         照旧列出来（读者要能看见「这条在，但现在切不过去」），只是压暗、悬停说清
+         占用目录，点它不发请求。── 25-worktree.js v1.5 的「切换分支…」是唯一的
+         来处：一个分支同一时刻只能在一个工作区里检出，面板不给「抢过来」的入口。 */
+      const taken = text(props.taken)
       /* title 第一行放全名：名字在行内折掉中段之后，完整名字只剩这里读得到
          —— 远端行用完整 ref（带远端前缀，row.ref 只有远端行有），本地行用
          短名。 */
@@ -53,9 +58,14 @@
       if (text(row.subject).length > 0) tip.push(text(row.subject))
       if (when.length > 0) tip.push(when)
       tip.push(trackTitle(ahead, behind))
+      if (taken.length > 0) {
+        tip.push('这条分支已经检出在 ' + repoBaseName(taken) + ' 里了（' + taken + '）'
+          + ' —— 一个分支同一时刻只能在一个工作区里；要在这里切它，先在那边切走或把它清掉')
+      }
       return h('div', {
         className: 'dsh-git-bs-row' + (props.active === true ? ' dsh-git-bs-row-on' : '') + (isCurrent ? ' dsh-git-bs-row-cur' : '')
-          + (props.busy === true ? ' dsh-git-bs-busy' : '') + (props.flying === true ? ' dsh-git-bs-row-fly' : ''),
+          + (props.busy === true ? ' dsh-git-bs-busy' : '') + (props.flying === true ? ' dsh-git-bs-row-fly' : '')
+          + (taken.length > 0 ? ' dsh-git-bs-row-off' : ''),
         title: tip.join('\n'),
         onMouseEnter: function (event) { props.onEnter(props.rowKey, props.at, event) },
         onMouseLeave: function () { props.onLeave() },
@@ -69,8 +79,11 @@
         branchNameSpan('n', name),
         behind > 0 ? h('span', { key: 'b', className: 'dsh-git-bs-ab dsh-git-ab-in', title: '落后上游 ' + String(behind) + ' 个提交 —— 需要拉取' }, '↓' + (behind > 99 ? '99+' : String(behind))) : null,
         ahead > 0 ? h('span', { key: 'a', className: 'dsh-git-bs-ab dsh-git-ab-out', title: '领先上游 ' + String(ahead) + ' 个提交 —— 需要推送' }, '↑' + (ahead > 99 ? '99+' : String(ahead))) : null,
-        upstream.length > 0 ? h('span', { key: 'u', className: 'dsh-git-bs-up' }, upstream)
-          : (where.length > 0 ? h('span', { key: 'u', className: 'dsh-git-bs-up' }, where) : null),
+        /* 占用账说在行尾（与上游/远端名同一格）：小字比悬停更早被看到。 */
+        taken.length > 0
+          ? h('span', { key: 't', className: 'dsh-git-bs-up dsh-git-bs-taken', title: '已在 ' + taken + ' 里检出' }, '已在 ' + repoBaseName(taken) + ' 检出')
+          : (upstream.length > 0 ? h('span', { key: 'u', className: 'dsh-git-bs-up' }, upstream)
+              : (where.length > 0 ? h('span', { key: 'u', className: 'dsh-git-bs-up' }, where) : null)),
         /* 行尾只剩下「这个分支能做的事」。收藏挪到了上面那排动作里（一行一个
            星，浅底上几乎看不见；而且它和行首表示「当前分支」的 ★ 是两个意思，
            挤在同一行里更容易读错）。 */
@@ -318,6 +331,13 @@
       const request = function (extra) {
         const built = { sessionId: props.sessionId }
         if (props.repo != null && props.repo.length > 0) built.repo = props.repo
+        /* 这个切换器被指向「不一定是生效仓库」的目录时（25-worktree.js v1.5 的
+           worktree 行右键「切换分支…」），把生效仓库一并递上去：宿主那边据此做
+           双侧读缓存失效（68-detail.js 的 panelMutate）—— 否则切完之后 worktree
+           块那一行的小字、↑↓ 徽章还是旧账。顶栏那只切换器不带这个字段，行为不变。 */
+        if (props.appliedRepo != null && typeof props.appliedRepo === 'string' && props.appliedRepo.length > 0) {
+          built.appliedRepo = props.appliedRepo
+        }
         if (extra != null) Object.assign(built, extra)
         return built
       }
@@ -352,6 +372,15 @@
 
       const choose = function (name, useStash) {
         if (busy === true || name.length === 0) return
+        /* 已被别的工作区占着的本地分支（只有 worktree 行右键那只切换器会给这本账）：
+           不发请求，把原因说在卡上 —— 一个分支同一时刻只能在一个工作区里检出，
+           面板不给「抢过来」的入口（25-worktree.js v1.5 的保守先例）。 */
+        const taken = occupiedOf(name)
+        if (taken.length > 0) {
+          setError('分支 ' + name + ' 已经检出在 ' + repoBaseName(taken) + ' 里了（' + taken
+            + '）—— 一个分支同一时刻只能在一个工作区里')
+          return
+        }
         clearHoverTimer()
         setBusy(true)
         setError(null)
@@ -974,6 +1003,14 @@
       live.flyPin = flyPin
       live.busy = busy
       live.stash = stash
+      /* 占用账（props.occupied：本地分支短名 → 检出它的那个工作区目录；只有
+         worktree 行右键那只切换器会给这本账）。行级用它压暗行尾小字，choose 用它拦下
+         「切一条已经被别的工作区站着的分支」—— 一个分支同一时刻只能在一个工作区里。 */
+      const occupiedOf = function (branch) {
+        if (props.occupied == null || typeof props.occupied !== 'object') return ''
+        const hit = props.occupied[branch]
+        return typeof hit === 'string' ? hit : ''
+      }
 
       const onRowEnter = useCallback(function (rowKey, at, event) {
         if (at >= 0) live.setIndex(at)
@@ -1169,6 +1206,8 @@
             at: at,
             active: at >= 0 && at === index,
             current: row.current === true,
+            /* 远端行没有「被谁检出」这回事（远端引用不占分支名），只有本地行查这本账。 */
+            taken: group.remote === true ? '' : occupiedOf(row != null ? text(row.name) : ''),
             busy: busy === true,
             flying: fly !== null && fly.key === rowKey,
             onEnter: onRowEnter,
@@ -1190,7 +1229,7 @@
             if (text(pending.ref).length > 0) checkoutRemote(pending, true)
             else choose(pending.name, true)
           },
-        }, '先暂存本地改动，再切到 ' + pending.name))
+        }, '暂存改动并切到 ' + pending.name))
       }
       /* 还没有第一个提交的仓库里 `git stash` 必然失败（"You do not have the initial
          commit yet"），所以这一个勾选框不能出现 —— 「切完自动恢复」在这里是一句

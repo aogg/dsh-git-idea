@@ -85,6 +85,12 @@
 .dsh-git-lfsel-item:hover,.dsh-git-lfsel-item-hl{background:var(--dsw-alias-interactive-bg-hover)}
 .dsh-git-lfsel-mark{display:inline-block;flex:none;width:13px;color:var(--dsw-alias-brand-primary);font-size:11px;line-height:16px}
 .dsh-git-lfsel-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* 「仓库 / 工作树」下拉里的一行附带说明（80-panel.js 的 ScopeSelect）：工作树那半用
+    它写分支名与「目录已丢失」这类账 —— 行左是名字、行右是压暗的小字，一行读完。
+    置灰的项（prunable 行 / 不可选的那一档）照旧列出来，只是点不动：禁用不是藏起来。 */
+.dsh-git-lfsel-note{flex:none;margin-left:auto;padding-left:8px;color:var(--dsw-alias-label-secondary);font-size:10px;line-height:16px}
+.dsh-git-lfsel-item-off{opacity:.5;cursor:default}
+.dsh-git-lfsel-item-off:hover{background:transparent}
 /* 「行：」选择器的整体触发器（80-panel.js 的 MsgLinesSelect）：控件本身就是一枚
     button ——「行：」标签、当前值与下箭头 caret 全在按钮里，点任何一处都开合，
     不再有原生 select「只有数字能点」的死角。按钮元素的默认边框/底色要退掉、字体
@@ -881,6 +887,22 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-wt-note{margin:3px 5px 0;padding:2px 6px;border-radius:4px;font-size:10px;line-height:14px;white-space:pre-line;cursor:pointer}
 .dsh-git-wt-note-ok{color:var(--dsw-alias-state-success-primary)}
 .dsh-git-wt-note-bad{color:var(--dsw-alias-state-error-primary)}
+/* worktree 行右键菜单底部那一行「这次执行目录是 <完整路径>」（25-worktree.js v1.5）：
+    压暗小字、单行省略号（路径可能很长，全名在 title 里）—— 同一仓库的几个工作区
+    长得像，动手前最后看到的是路径而不是分支名。 */
+.dsh-git-wt-path{max-width:288px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* ── worktree 行右键「切换分支…」的分支切换器浮层（25-worktree.js v1.5）──
+    光标锚定（left/top 由 js 按 ctxMenuPos 同一套换算写进来），里面就是面板那只
+    切换器本体：外观整套借 .dsh-git-switch（圆角 10 / layer-1 / elevation-soft），
+    只把定位从 absolute 换成 fixed（光标锚的浮层没有定位祖先可依），宽度跟内容走并
+    钳在 92vw —— 手边这一档是「右键一开就能搜」，不是面板里那只 456px 起的大卡。 */
+.dsh-git-wt-picker{position:fixed;z-index:46;min-width:min(320px,calc(100vw - 16px));width:max-content;max-width:min(92vw,460px)}
+/* 切换器里「已被别的工作区占着」的本地分支行（70-branchpicker.js 的 props.occupied）：
+    压暗 + 行尾小字说占用目录；点它不发请求（把原因说在卡上），所以光标也不必是
+    手型 —— 压暗而不隐藏：读者要能看见「这条分支在，但现在切不过去」。 */
+.dsh-git-bs-row-off{opacity:.5}
+.dsh-git-bs-row-off:hover{background:transparent}
+.dsh-git-bs-taken{font-size:10px;color:var(--dsw-alias-state-warn-primary)}
 
 /* ── 工作树页签（26-wtreepane.js，每仓库一组的 worktree 全景）──
     观感与仓库块 / worktree 块同族的实现方式与那两块相同：组容器、行、灰行与

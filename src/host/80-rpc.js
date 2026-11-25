@@ -1012,7 +1012,13 @@ function sequenceTargets(input) {
   return out
 }
 
-onRpc('git/sequence', function (input) {
+/* 四件事的实现体单独一层（sequenceRun）：外面那个注册壳要在**失败**路径上补一句
+   「现在停在哪」。worktree 行右键的「反向提交」用它判断要不要把生效仓库切到执行
+   目录（revert 撞冲突会停成半成品，而面板的横幅只对生效仓库说话）—— 答复不是 ok
+   时探一次 sequencer 现场，把 op 名字挂在 reply.sequencer 上；成功不多花一次 spawn。
+   客户端读不到这一格（运输层失败）时按「可能停在半成品」保守处理，见 80-panel.js
+   的 worktreeCommitAction。 */
+async function sequenceRun(input) {
   const op = input != null && isStr(input.op) ? input.op : ''
   const action = input != null && isStr(input.action) ? input.action : ''
   if (SEQUENCER_OPS.indexOf(op) < 0) return { ok: false, error: 'unknown operation ' + op }
@@ -1069,6 +1075,16 @@ onRpc('git/sequence', function (input) {
   if (action === 'abort') return panelMutate(input, [op, '--abort'], { desc: said })
   if (action === 'skip') return panelMutate(input, [op, '--skip'], { desc: said })
   return { ok: false, error: op + ' does not support ' + action }
+}
+
+onRpc('git/sequence', async function (input) {
+  const result = await sequenceRun(input)
+  if (result != null && result.ok === true) return result
+  /* 失败也说清「现在停在哪」：探针只在失败路径上跑（78-actions.js 的 sequencerBusy
+     是 .git 现场的那把探测）。读不出来答空串 —— 客户端把「空串」当「确实没停在半
+     成品」，「压根没有这一格」才当「读不到」。 */
+  const stuck = await sequencerBusy(argsFor(input))
+  return Object.assign({}, result, { sequencer: stuck })
 })
 
 /* 新建分支（客户端分支行右键「新建分支…」与分支切换器底部那一项）：{name, at?}
@@ -1179,11 +1195,17 @@ onRpc('git/tag', function (input) {
 
 /* 压缩、删除与快捷命令（78-actions.js）：压缩是多步改写（身份预检 → 防呆 → 干净
    检查 → soft reset → commit，失败兜底回滚）；删除是它的 hard 款（防呆 → 干净检查
-   → hard reset，成功答复带删除前 HEAD 供找回）；快捷命令把读者自定义的命令行原样
-   交给会话沙箱里的 shell。 */
+   → hard reset，成功答复带删除前 HEAD 供找回；worktree 行右键的「丢弃这次提交」
+   带 headParent 而不是 base —— 退到 HEAD^ 由宿主现解）；快捷命令把读者自定义的
+   命令行原样交给会话沙箱里的 shell。 */
 onRpc('git/squash', function (input) { return squashRun(input, '压缩提交') })
 
 onRpc('git/drop', function (input) { return dropRun(input, '删除提交') })
+
+/* 撤销最后一次提交（78-actions.js 的 softUndoRun）：worktree 行右键「还原本地提交」
+   的主项 —— 分支指针退回 HEAD^，暂存区与工作区一个字节不动。命令页里的名字是
+   「撤销提交」（与压缩/删除/签出同一套「一件事一个中文名」）。 */
+onRpc('git/soft-undo', function (input) { return softUndoRun(input, '撤销提交') })
 
 /* 历史页右键的三条（78-actions.js 底下那一段）：edit-check 与 commit-messages 是
     只读的体检与取消息（不进「命令」页，与所有读同一个规矩）；reword 是改写，
