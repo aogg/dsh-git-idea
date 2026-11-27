@@ -112,6 +112,24 @@ function repoDirsOf(config, workspace) {
   return list === undefined ? [] : list
 }
 
+/* 被隐藏的仓库（v0.4.0，与 repos / repoDirs 平行、同一副骨架）：客户端 24-repos.js
+   的行右键「隐藏这个仓库」与折叠标题行右键「显示隐藏的仓库 / 全部恢复」都写这一格
+   （经 git/repos-save 的 hide / unhide / unhideAll）。语义写在 70-config.js 的默认值
+   那里：隐藏 = 从这个工作区的所有仓库清单里消失，所以过滤在下面的 readWorkspaceRepos
+   里做（一次过滤，所有消费者一起变短），客户端拿到的是已经藏好的清单。 */
+function hiddenReposOf(config, workspace) {
+  const map = config != null && config.hiddenRepos != null ? config.hiddenRepos : null
+  const list = map == null ? undefined : map[repoKeyOf(workspace)]
+  return list === undefined ? [] : list
+}
+
+/* 一条路径是不是在这本隐藏账里。存储里的路径与清单里的路径可能只差尾部斜杠
+   （读者手填过 /a/b/，扫描给的是 /a/b），所以按 repoKeyOf 的口径比 —— 与分组、
+   与 Host 的配置键都是同一个读法。只有根目录 '/' 例外地保留它自己。 */
+function repoPathSame(a, b) {
+  return repoKeyOf(String(a == null ? '' : a)) === repoKeyOf(String(b == null ? '' : b))
+}
+
 /* 读一遍：扫描 + 合并手动清单 + 扫登记目录的子孙。手动清单里已经不在（或已不是
    仓库）的路径单独放在 `missing` 里 —— 配置是持久化的，目录会被删掉；这里宁可报
    出来让人移除，也不能让一条死路径把面板弄崩。扫描那半现在带颜色（reposScanCommand）：
@@ -127,17 +145,31 @@ async function readWorkspaceRepos(input) {
      面板可能正看着工作区外的某个路径，而仓库清单跟随的是项目本身。 */
   const workspace = sessionWorkdir(input)
   if (workspace === undefined) {
-    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {} }
+    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [] }
   }
   const config = await readConfigFile()
   const manual = manualReposOf(config, workspace)
   const dirs = repoDirsOf(config, workspace)
+  /* 隐藏账（hiddenReposOf）：下面所有「仓库清单」的数组都按它过滤 —— 一次过滤，
+     面板的每一处消费者（变更页「全部」计数、历史页仓库下拉、工作树页的仓库组、配置页
+     「仓库」组）一起变短，客户端不再自己过滤一遍（两边各写一份迟早漂移）。登记目录
+     本身（dirs）不过滤：「隐藏登记目录」不是一个动作（见 PRD 2.5）。 */
+  const hidden = hiddenReposOf(config, workspace).slice()
+  const hiddenOf = {}
+  for (let i = 0; i < hidden.length; i += 1) hiddenOf[repoKeyOf(hidden[i])] = true
+  const visible = function (list) {
+    const out = []
+    for (let i = 0; i < list.length; i += 1) {
+      if (hiddenOf[repoKeyOf(list[i])] !== true) out.push(list[i])
+    }
+    return out
+  }
   /* 30s：正常工作区这条 find 是毫秒级的，但慢挂载上的大树真能走好几秒 —— 它不常
      发生，可一旦发生不该把后面的请求都堵到默认的 120s。登记目录在同一趟里扫，
      超时预算共用这一份。 */
   const probe = await invoke(reposScanCommand(workspace, manual, dirs), argsAt(input, sessionWorkdir(input)), null, { timeoutMs: 30000 })
   if (probe.exitCode !== 0 && probe.stdout.length === 0) {
-    return { ok: false, error: 'scan-failed', workspace: workspace, repos: [], manual: manual, missing: [], links: [], dirs: [], dirRepos: {},
+    return { ok: false, error: 'scan-failed', workspace: workspace, repos: [], manual: manual, missing: [], links: [], dirs: [], dirRepos: {}, hidden: hidden.slice(0, REPO_LIST_MAX),
       stderr: probe.stderr.slice(0, 400), sandboxDenied: probe.sandboxDenied === true }
   }
   const found = []
@@ -205,17 +237,36 @@ async function readWorkspaceRepos(input) {
     const list = dirRepos[keptDirs[i]]
     sortedDirRepos[keptDirs[i]] = (list === undefined ? [] : list).slice(0, REPO_LIST_MAX).sort()
   }
+  /* 答复里的每一份清单都已经过隐藏账过滤（visible）：repos / manual / links /
+     missing 与 dirRepos 的每个数组一起过滤 —— 「隐藏」的承诺是「从所有仓库清单的
+     消费者里消失」，漏掉哪个数组，读者就会在某一处重新看见它。`hidden` 另把账本身
+     带回去（排序、封顶）：客户端靠它画折叠标题行的「隐藏 M」与「显示隐藏的仓库」
+     二级菜单，不再自己维护一份镜像。 */
+  const visibleFound = visible(found)
+  const sortedDirReposVisible = {}
+  for (let i = 0; i < keptDirs.length; i += 1) {
+    const list = sortedDirRepos[keptDirs[i]]
+    sortedDirReposVisible[keptDirs[i]] = visible(list === undefined ? [] : list)
+  }
   return {
     ok: true, workspace: workspace,
     /* 合并、去重、按路径排序：列表的顺序是路径的性质，不是 git 回答的顺序。 */
-    repos: found.slice(0, REPO_LIST_MAX),
+    repos: visibleFound.slice(0, REPO_LIST_MAX),
+    /* manual 是**登记账**，不是给读者看的清单：隐藏不动它（PRD 2.3「隐藏不动
+       repos / repoDirs，手动登记仍然在册，恢复即回原组」），所以这里刻意不过滤 ——
+       客户端拿它判断「这一行是不是手动登记的」（× 按钮 / 菜单里的「从列表移除」），
+       隐藏的路径根本不会有行，留在账上不会有任何视觉后果；恢复的时候它也就原样
+       回原来那一组。 */
     manual: manual,
-    missing: gone,
+    missing: visible(gone),
     /* links 与 repos 同一套排序与封顶：清单是给人读的，顺序稳定比什么都要紧。 */
-    links: linked.slice(0, REPO_LIST_MAX),
+    links: visible(linked).slice(0, REPO_LIST_MAX),
     dirs: keptDirs,
-    dirRepos: sortedDirRepos,
-    truncated: found.length > REPO_LIST_MAX,
+    dirRepos: sortedDirReposVisible,
+    /* 隐藏账：排序 + 封顶（与别的清单同一套口径）。它是「藏了哪些」的完整答案，
+       恢复入口（折叠标题行右键）逐条读它。 */
+    hidden: hidden.slice(0, REPO_LIST_MAX).sort(),
+    truncated: visibleFound.length > REPO_LIST_MAX,
   }
 }
 
@@ -223,20 +274,42 @@ async function readWorkspaceRepos(input) {
    没有 `.git` 但存在且是目录 → 「含仓库目录」清单（v0.2.9 的新能力 —— 它自己不是
    仓库，扫的是子孙，git/repos 每次读都会照扫）；不存在 → missing。移除从两份
    清单里都试着删：调用方（客户端）只知道「这一行在列表里」，不知道它在哪份账上，
-   幂等地两边都删才是对的；两边都不在就照旧原样返回当前清单，一个字节不写。 */
+   幂等地两边都删才是对的；两边都不在就照旧原样返回当前清单，一个字节不写。
+
+   v0.4.0 起同一个入口还管「隐藏」的三件事（hide / unhide / unhideAll）：与
+   add / remove 一样「必须且只能有一个动作」—— 一次往返只换一件事，写错一个键
+   不会变成两件事同时发生。隐藏账（hiddenRepos）与 repos / repoDirs 平行：
+   **隐藏不动那两份清单**，手动登记仍然在册，恢复（unhide）就回原来那一组；
+   隐藏也**不做磁盘探测**（账本动作：那个目录此刻在不在、还是不是仓库，是下一次
+   读清单时的事，恢复一个已经不在的路径照样允许 —— 它落回 missing 行，可以再用
+   「从列表移除」清掉）。三个动作都是写完返回最新清单（readWorkspaceRepos 的答复
+   已经按新账过滤过），客户端一次往返就把整份列表换成新的。 */
 async function saveWorkspaceRepo(input) {
   const workspace = sessionWorkdir(input)
   if (workspace === undefined) {
-    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], dirs: [], dirRepos: {} }
+    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], dirs: [], dirRepos: {}, hidden: [] }
   }
   const add = input != null && isStr(input.add) ? input.add.trim() : ''
   const remove = input != null && isStr(input.remove) ? input.remove.trim() : ''
-  if ((add.length > 0) === (remove.length > 0)) {
-    return { ok: false, error: 'exactly one of add or remove is required' }
+  const hide = input != null && isStr(input.hide) ? input.hide.trim() : ''
+  const unhide = input != null && isStr(input.unhide) ? input.unhide.trim() : ''
+  const unhideAll = input != null && input.unhideAll === true
+  const given = (add.length > 0 ? 1 : 0) + (remove.length > 0 ? 1 : 0)
+    + (hide.length > 0 ? 1 : 0) + (unhide.length > 0 ? 1 : 0) + (unhideAll === true ? 1 : 0)
+  if (given !== 1) {
+    /* 老两条（add / remove）之间的冲突与「一个都没给」沿用原来那句话：既有调用方与
+       回归套件（gp61 / gp82）钉的就是它，这一轮只是多了三个动作，不是改了老规矩。 */
+    const legacy = hide.length === 0 && unhide.length === 0 && unhideAll !== true
+    return {
+      ok: false,
+      error: legacy ? 'exactly one of add or remove is required'
+        : 'exactly one of add, remove, hide, unhide or unhideAll is required',
+    }
   }
   const config = await readConfigFile()
   let list = manualReposOf(config, workspace).slice()
   let dirList = repoDirsOf(config, workspace).slice()
+  let hiddenList = hiddenReposOf(config, workspace).slice()
   if (add.length > 0) {
     if (isStoredPath(add) !== true) return { ok: false, error: 'absolute path required', path: add }
     const check = await probeShell(input, 'if [ -e ' + shq(add) + '/.git ]; then echo repo; elif [ -d ' + shq(add) + ' ]; then echo dir; else echo none; fi')
@@ -249,7 +322,7 @@ async function saveWorkspaceRepo(input) {
       if (dirList.indexOf(add) >= 0) return await readWorkspaceRepos(input)
       dirList.push(add)
     }
-  } else {
+  } else if (remove.length > 0) {
     const next = []
     for (let i = 0; i < list.length; i += 1) if (list[i] !== remove) next.push(list[i])
     const nextDirs = []
@@ -259,14 +332,37 @@ async function saveWorkspaceRepo(input) {
     if (next.length === list.length && nextDirs.length === dirList.length) return await readWorkspaceRepos(input)
     list = next
     dirList = nextDirs
+  } else if (hide.length > 0) {
+    if (isStoredPath(hide) !== true) return { ok: false, error: 'absolute path required', path: hide }
+    /* 同一条已经在账上：不写盘、原样返回当前清单（与 add / remove 的同值早退同一
+       纪律 —— 重申式点击常来同值，别的键也少冒一次被并发写回抹掉的风险）。 */
+    let already = false
+    for (let i = 0; i < hiddenList.length; i += 1) if (repoPathSame(hiddenList[i], hide)) already = true
+    if (already === true) return await readWorkspaceRepos(input)
+    hiddenList.push(hide)
+  } else if (unhide.length > 0) {
+    if (isStoredPath(unhide) !== true) return { ok: false, error: 'absolute path required', path: unhide }
+    const next = []
+    for (let i = 0; i < hiddenList.length; i += 1) if (repoPathSame(hiddenList[i], unhide) !== true) next.push(hiddenList[i])
+    /* 账上本来就没有这一条：一个字节不写，原样返回当前清单。 */
+    if (next.length === hiddenList.length) return await readWorkspaceRepos(input)
+    hiddenList = next
+  } else {
+    /* 全部恢复：账本来就是空的就一个字节不写。 */
+    if (hiddenList.length === 0) return await readWorkspaceRepos(input)
+    hiddenList = []
   }
   /* 写的还是那份完整配置（readConfigFile 拿到的已是归一化过的，repos 随行）；只动
-     这一个工作区的那一条，别的键原样带过去。 */
+     这一个工作区的那一条，别的键原样带过去。三份清单一并写：add / remove 那一支
+     只改了自己那份，另外两份写回的是原值（writeConfigFile 会归一化，空数组那一格
+     因此自然消失 —— 全部恢复之后配置里不留一行空账）。 */
   const repos = Object.assign({}, config.repos)
   repos[repoKeyOf(workspace)] = list
   const repoDirs = Object.assign({}, config.repoDirs)
   repoDirs[repoKeyOf(workspace)] = dirList
-  const written = await writeConfigFile(Object.assign({}, config, { repos: repos, repoDirs: repoDirs }), argsAt(input, null))
+  const hiddenRepos = Object.assign({}, config.hiddenRepos)
+  hiddenRepos[repoKeyOf(workspace)] = hiddenList
+  const written = await writeConfigFile(Object.assign({}, config, { repos: repos, repoDirs: repoDirs, hiddenRepos: hiddenRepos }), argsAt(input, null))
   if (written.ok !== true) return written
   /* 答复带的是合并后的新清单：客户端一次往返就能把整份列表换成新的。 */
   return await readWorkspaceRepos(input)
@@ -349,4 +445,157 @@ async function saveAppliedRepo(input) {
   const written = await writeConfigFile(Object.assign({}, config, { appliedRepos: map }), argsAt(input, null))
   if (written.ok !== true) return written
   return { ok: true, workspace: workspace, repo: repo }
+}
+
+/* ── 真实删除一个仓库的文件夹（git/repo-delete，不可恢复）──
+
+   语义是「把磁盘上的整个目录递归删掉」：含 .git、未跟踪文件、未提交改动、没推送的
+   提交。它不是 git clean（那只动未跟踪路径）、不是「从列表移除」（那只是账本动作）、
+   也不是「隐藏」。破坏性动作错不起，所以这一条是**两段式确认以后**才会到的最后一道
+   关卡：客户端第一次点只把菜单项变红字，第二次点才发这条 RPC（25-worktree.js /
+   80-panel.js 的 armed 先例），到这里照办，不再多问一遍（那个读者是同一个人）。
+
+   守卫全在动磁盘**之前**过，任何一条不过都返回 ok:false + 中文原因，磁盘一个字节
+   不动（与 79e-fileops.js 的三个文件系统动作同一条纪律）：
+
+     1. repo 为空 / 不是绝对路径（isStoredPath，ssh:// 拼法算绝对）→ absolute path required；
+     2. repo 与会话工作区相同、或它是工作区的上级目录 → 拒。这一条挡的是最容易毁掉
+        整个项目的一次手滑；比较用**归一化后的绝对路径**（fileOpCollapse 把 .. 走上去、
+        重复斜杠合并掉），所以 /a/b/../b、/a/b/ 这类写法与 /a/b 一样被拦住 ——
+        「.. 越界」不是另一条规则，是同一条规则在归一化之后的必然结果；
+     3. 路径已经不存在 → 不报错，按「已经没了」处理：只清账本，答 removed:'gone'；
+     4. 路径存在但 [ -e <path>/.git ] 不成立 → 拒 not-a-repository。这一条挡的是
+        「读者以为在删一个仓库、其实在删一个普通目录」—— 只想让它从列表消失的话，
+        隐藏与从列表移除都在，不必动磁盘；
+     5. 上面都过才动手：本地且本机有 fs/promises → fsp.rm(path, {recursive:true,
+        force:true})；远程工作区（ssh://）或没有 fsp（动态桥那半的拼接体里没有那个
+        import）→ 远端 shell 的 `rm -rf -- <absolute>`。判据与 79e-fileops.js 的
+        fileOpRemove 一字不差（fileOpImplOf：在不在本机 × 有没有 fsp，两条缺一不可
+        —— 只看 fsp 会把远端机器上的绝对路径拿到本机上删）。
+
+   删成功后清 repos / repoDirs / hiddenRepos 里这一条，appliedRepos 正好是它时清掉
+   （面板于是回落到清单里第一个可见仓库），invalidateRepo(repo) 掉读缓存，答复里带
+   合并后的最新清单（与 git/repos-save 同一条「一次往返换掉整份列表」纪律）。
+
+   它不进「命令」页：不是 git 命令（77-cmdrec.js 只记 git 命令）；成败靠客户端块内
+   note / 提示条说。 */
+async function repoDeleteRun(input) {
+  const workspace = sessionWorkdir(input)
+  if (workspace === undefined) {
+    return { ok: false, error: 'no-path', stderr: '这个会话的工作区还没确定 —— 没有动磁盘上的任何东西' }
+  }
+  const raw = input != null && isStr(input.repo) ? input.repo.trim() : ''
+  if (raw.length === 0 || isStoredPath(raw) !== true) {
+    return {
+      ok: false, error: 'absolute path required', repo: raw,
+      stderr: '要删的是哪一条仓库？路径必须是绝对路径（以 / 开头）—— 没有动磁盘上的任何东西',
+    }
+  }
+  const target = repoKeyOf(raw)
+  const targetRemote = remotePartsOf(target)
+  /* 远端那一半把 ssh://<alias>/<远端绝对路径> 折成远端机器上的绝对路径（Windows
+     盘符前面那个斜杠要摘掉，见 79e-fileops.js 的 fileOpRemoteAbsolute）；本地就是
+     路径自己。fileOpCollapse 合并重复斜杠、把 .. 走上去（字符级，不依赖 node:path，
+     片段里也没有它）。 */
+  const targetAbsolute = fileOpCollapse(targetRemote === undefined
+    ? fileOpTrimSlash(target)
+    : fileOpTrimSlash(fileOpRemoteAbsolute(targetRemote.remotePath)))
+  const wsKey = repoKeyOf(workspace)
+  const wsRemote = remotePartsOf(wsKey)
+  const wsAbsolute = fileOpCollapse(wsRemote === undefined
+    ? fileOpTrimSlash(wsKey)
+    : fileOpTrimSlash(fileOpRemoteAbsolute(wsRemote.remotePath)))
+  /* 守卫 2：工作区本身、或它的上级目录（含根目录 —— 它是所有人的上级）。 */
+  const isAncestor = targetAbsolute === '/' || wsAbsolute === targetAbsolute
+    || wsAbsolute.indexOf(targetAbsolute + '/') === 0
+  if (isAncestor === true) {
+    return {
+      ok: false, error: 'workspace-path', repo: raw, absolute: targetAbsolute,
+      stderr: '这是会话工作区本身（或它的上级目录），不能从这里删 —— '
+        + '要删的是**工作区里面**的某个仓库目录（工作区：' + wsAbsolute + '）',
+    }
+  }
+  /* 守卫 3 / 4 的证据来自一趟 shell（一次 spawn 问完两件事：在不在、是不是仓库根）。
+     probeShell 的 workdir 是会话自己的目录，正合「检查别处路径」的教条。 */
+  const probe = await probeShell(input,
+    'if [ -e ' + shq(targetAbsolute) + ' ]; then if [ -e ' + shq(targetAbsolute) + '/.git ]; then echo repo; else echo no-git; fi; else echo gone; fi')
+  const kind = probe.stdout.trim()
+  if (kind !== 'repo' && kind !== 'no-git' && kind !== 'gone') {
+    const said = probe.stderr.trim()
+    return {
+      ok: false, error: 'probe-failed', repo: raw, absolute: targetAbsolute,
+      sandboxDenied: probe.sandboxDenied === true,
+      stderr: '看不了这个路径：' + (said.length > 0 ? said : '远端退出码 ' + String(probe.exitCode))
+        + ' —— 没有动磁盘上的任何东西',
+    }
+  }
+  if (kind === 'no-git') {
+    return {
+      ok: false, error: 'not-a-repository', repo: raw, absolute: targetAbsolute,
+      stderr: '这不是一个仓库根（里面没有 .git）—— 只想让它从列表消失请用「隐藏」或「从列表移除」',
+    }
+  }
+  let removed = 'gone'
+  if (kind === 'repo') {
+    /* 守卫 5：两条实现路径，判据与 79e-fileops.js 的 fileOpRemove 一字不差。 */
+    const impl = fileOpImplOf(targetRemote, fileOpHasFsp())
+    if (impl === 'local') {
+      const local = fsp
+      try {
+        await local.rm(targetAbsolute, { recursive: true, force: true })
+      } catch (error) {
+        return {
+          ok: false, error: 'remove-failed', repo: raw, absolute: targetAbsolute,
+          stderr: '删除失败：' + fileOpDetail(error) + ' —— 有些东西可能已经删掉了',
+        }
+      }
+    } else {
+      /* `rm -rf --`：目录连同里面的文件一起，与菜单上说的话一致；-- 让以 - 开头的
+         名字也安全。POSIX 方言（Windows 主机由它自己的 bash 读这段脚本）。 */
+      const removedProbe = await invoke('rm -rf -- ' + shq(targetAbsolute), argsAt(input, null), null, { timeoutMs: 60000 })
+      if (removedProbe.exitCode !== 0) {
+        const said = removedProbe.stderr.trim()
+        return {
+          ok: false, error: 'remove-failed', repo: raw, absolute: targetAbsolute,
+          sandboxDenied: removedProbe.sandboxDenied === true,
+          stderr: '删除失败：' + (said.length > 0 ? said : '远端退出码 ' + String(removedProbe.exitCode))
+            + ' —— 有些东西可能已经删掉了',
+        }
+      }
+    }
+    removed = 'dir'
+  }
+  /* 清账本：四条清单里这一条（repos / repoDirs / hiddenRepos 三份持久账，
+     appliedRepos 只在正好是它的时候清 —— 那是「生效仓库回落到第一个可见仓库」的
+     后端那一半）。三份清单的过滤用 repoPathSame，尾部斜杠的写法差异不算两条。 */
+  const config = await readConfigFile()
+  const key = repoKeyOf(workspace)
+  const keepOut = function (list) {
+    const out = []
+    const source = Array.isArray(list) ? list : []
+    for (let i = 0; i < source.length; i += 1) if (repoPathSame(source[i], target) !== true) out.push(source[i])
+    return out
+  }
+  const repos = Object.assign({}, config.repos)
+  repos[key] = keepOut(config.repos[key])
+  const repoDirs = Object.assign({}, config.repoDirs)
+  repoDirs[key] = keepOut(config.repoDirs[key])
+  const hiddenRepos = Object.assign({}, config.hiddenRepos)
+  hiddenRepos[key] = keepOut(config.hiddenRepos[key])
+  const appliedRepos = Object.assign({}, config.appliedRepos)
+  if (repoPathSame(appliedRepos[key], target) === true) delete appliedRepos[key]
+  const written = await writeConfigFile(
+    Object.assign({}, config, { repos: repos, repoDirs: repoDirs, hiddenRepos: hiddenRepos, appliedRepos: appliedRepos }),
+    argsAt(input, null))
+  if (written.ok !== true) return written
+  /* 这个仓库的读缓存（refs / status / refs 表……）现在描述的是一个不存在的目录，
+     留着只会让下一次读拿到旧账。 */
+  invalidateRepo(target)
+  const fresh = await readWorkspaceRepos(input)
+  /* 答复 = 删除结果 + 最新清单：客户端一次往返就把整份列表换成新的，与
+     git/repos-save 同一条纪律。扫描那一半就算失败了，删除本身也是成了的 ——
+     所以 ok 跟着删除结果走，清单带的是 fresh 里那份（空就空，客户端照画）。 */
+  return Object.assign({}, fresh, {
+    ok: true, repo: target, absolute: targetAbsolute, removed: removed,
+  })
 }

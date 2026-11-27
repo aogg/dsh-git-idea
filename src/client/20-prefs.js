@@ -118,6 +118,13 @@
          原样搬运、不做清洗 —— 清洗是 Host 那边 normalizeRepoMap 的职责（两个键
          用同一个函数，形状相同）。 */
       repoDirs: {},
+      /* 被隐藏的仓库（按工作区分组，24-repos.js 的行右键「隐藏这个仓库」/ 折叠标题行
+         右键恢复，host 61-repos.js 的 readWorkspaceRepos 按它过滤清单）。与 repos /
+         repoDirs 同一条先例：配置页保存的是**整份**配置，客户端的归一化把它丢了的
+         话，读者在配置页改一次 git 路径，隐藏账就没了 —— 被藏起来的仓库会集体还魂。
+         原样搬运、不做清洗 —— 清洗是 Host 那边 normalizeRepoMap 的职责（三个键同一
+         个函数，形状相同）。 */
+      hiddenRepos: {},
       /* 快捷命令（历史页 ⚡ 按钮，客户端 78-actions.js / host 78-actions.js）。和 repos
          不同，这一项两边都做归一化：它是读者直接编辑的清单，编辑器保存前要拿「合法
          条目 + 条数」做校验，Host 那份 normalizeConfig 是落盘前的最后一道关卡。 */
@@ -214,6 +221,8 @@
       out.repos = raw.repos != null && typeof raw.repos === 'object' && !Array.isArray(raw.repos) ? raw.repos : {}
       /* repoDirs 同 repos 一条先例：原样搬运，Host 那边负责清洗。 */
       out.repoDirs = raw.repoDirs != null && typeof raw.repoDirs === 'object' && !Array.isArray(raw.repoDirs) ? raw.repoDirs : {}
+      /* hiddenRepos 同 repos / repoDirs 一条先例：原样搬运，Host 那边负责清洗。 */
+      out.hiddenRepos = raw.hiddenRepos != null && typeof raw.hiddenRepos === 'object' && !Array.isArray(raw.hiddenRepos) ? raw.hiddenRepos : {}
       out.quickCommands = normalizeQuickCommands(raw.quickCommands)
       /* drafts 同 repos 一条先例：原样搬运，Host 那边负责清洗（见 PLUGIN_CONFIG_DEFAULTS
          里那一格的说明）。 */

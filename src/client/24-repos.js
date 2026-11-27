@@ -25,7 +25,7 @@
     const useRepoList = repoListSignal.use
 
     function repoListEmpty() {
-      return { repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, phase: 'idle', note: '' }
+      return { repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [], phase: 'idle', note: '' }
     }
 
     /* 「目录 → 子孙仓库」的清洗：答复/盘账里谁都能塞东西，只收「对象 → 字符串
@@ -82,6 +82,12 @@
              Host 旧版没有这两格时缺省空 —— 分组函数拿到空 dirs 照旧平铺，一切照旧。 */
           dirs: Array.isArray(data.dirs) ? data.dirs.map(text) : [],
           dirRepos: repoDirReposOf(data.dirRepos),
+          /* hidden：这个工作区被隐藏的仓库路径（v0.4.0 的隐藏账，Host 的
+             readWorkspaceRepos 按它把上面几份清单过滤过了 —— 客户端**不自己过滤**，
+             直接信答复：过滤多一份实现就多一处漂移）。它只服务两个地方：折叠标题行
+             那枚「隐藏 M」与它的右键菜单「显示隐藏的仓库」。Host 旧版没有这一格时
+             缺省空数组 —— 那一版本来也就没有隐藏功能，一切照旧。 */
+          hidden: Array.isArray(data.hidden) ? data.hidden.map(text) : [],
           phase: 'ready',
           note: data.truncated === true ? '仓库太多，只显示前 ' + String(Array.isArray(data.repos) ? data.repos.length : 0) + ' 个' : '',
         }
@@ -106,6 +112,7 @@
             links: fresh.links,
             dirs: fresh.dirs,
             dirRepos: fresh.dirRepos,
+            hidden: fresh.hidden,
             note: fresh.note,
           })
           changed = true
@@ -164,6 +171,19 @@
       })
     }
 
+    /* 重新扫一遍（v0.4.0，折叠标题行右键的「重新扫描仓库」）：把这一层的去重账
+       清掉再走一遍 ensureWorkspaceRepos —— 与面板 ⟳ 同一语义（重跑 git/repos），
+       只是这条不碰 git 的整仓读缓存（那边是「重新读仓库」，这边是「重新看有哪些
+       仓库」）。清去重账是这一步的全部意义：不去掉它，ensureWorkspaceRepos 会因为
+       「这个会话扫过了」直接返回，读者点了半天屏幕一动不动。
+       已经被扫描盖掉的占位（'session:'+id）这里不再重种：真正在画的是按工作区记的
+       那份清单，重种反而会让「正在扫描」跳一下。 */
+    function rescanWorkspaceRepos(sessionId) {
+      if (sessionId == null) return
+      delete repoScanAsked[sessionId]
+      ensureWorkspaceRepos(sessionId)
+    }
+
     /* 61-repos.js 的错误码翻成读者能照着做的话。 */
     function repoSaveProblem(failure, path) {
       const reply = failure != null && failure.reply != null ? failure.reply : null
@@ -176,6 +196,66 @@
         return '文件沙箱不允许写插件配置，手动仓库暂时存不下来'
       }
       return failureText(failure)
+    }
+
+    /* ── 动作回执的「跨重挂」交接账（v0.4.0）──
+
+       块内 note 平常就该住在组件 state 里（跟着这一块来去），但有一种情形它会跟着
+       旧的那份 fiber 一起死掉：隐藏 / **真实删除**掉的正好是当前生效仓库时，面板会
+       把生效仓库回落到别的仓库并重读读数 —— 那一串状态变化可能让仓库块在答复落地
+       前后被重挂一次（真机上最常见的是面板顶上多出一行 oknote / 一句错误，兄弟位置
+       整体位移，没有 key 的那一段就被 React 当成新子树），useState 随之清零，读者
+       刚做的那一步于是「没有任何回执」—— 而那句回执恰恰是下一步的依据。
+
+       所以 settle 时同时写一份交接：键是「会话 + 栏」（同一页两块侧栏各自的账），
+       值就是那条 {ok, text}。新挂载时把它取走（**取过即删**：不留到下一个回合，
+       也不会串到别的会话或别的用例上）。老组件没被重挂时它留在账上，下一次 settle
+       覆写、点掉回执时清掉 —— 不会堆积。 */
+    const repoNoteHandoff = {}
+
+    function repoNoteKey(sessionId, pane) {
+      return text(sessionId) + '\u0000' + text(pane)
+    }
+
+    /* 仓库行动作（隐藏 / 恢复 / 真实删除 / 取回 / 拉取 / 推送）失败时的那句话。
+       与 repoSaveProblem 同一条折法：先认 Host 的 error 码（那是它主动给我们看的
+       结构化原因），再看 stderr 第一行（git 与 rm 的原话在哪个 locale 都比「退出码
+       128」有用），最后才落到 rpc() 抛上来的那一句（运输层失败：Host 根本没答复）。
+       三种来源按这个顺序认，读者在不同失败路径上看到的就是同一类话。 */
+    function repoActionProblem(failure, path) {
+      const reply = failure != null && failure.reply != null ? failure.reply : null
+      const at = text(path)
+      if (reply != null) {
+        const code = text(reply.error)
+        if (code === 'absolute path required') {
+          return '这条路径不是绝对路径（要以 / 开头）：' + (at.length > 0 ? at : '（空）') + ' —— 没有做任何改动'
+        }
+        if (code === 'no-path') {
+          return '这个会话的工作区还没确定，先在面板的仓库说明页里填一个目录'
+        }
+        if (code === 'not-a-repository') {
+          return '这不是一个仓库根（里面没有 .git）—— 只想让它从列表消失请用「隐藏」或「从列表移除」'
+        }
+        if (code === 'workspace-path') {
+          return '这是会话工作区本身（或它的上级目录），不能从这里删 —— 要删的是工作区里面的某个仓库目录'
+        }
+        if (reply.noGit === true) {
+          return '这台机器上找不到 git：这一步要调用 git。装上 git，或让它出现在 dsh 进程的 PATH 里，再试一次。'
+        }
+        if (reply.sandboxDenied === true) {
+          return '文件沙箱不允许这一步（要动的目录多半在会话工作区的可写范围之外）：放宽沙箱策略再试，或手动处理'
+        }
+        const lines = String(reply.stderr == null ? '' : reply.stderr).split('\n')
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i].trim()
+          if (line.length > 0) return line
+        }
+        if (code.length > 0) return code
+      }
+      const raw = failureText(failure)
+      return raw.indexOf(HOST_NOT_READY) >= 0
+        ? '这一步要在重启 DSH、加载新版宿主之后才生效 —— 现在运行的宿主进程还是旧版，它还不认识这条命令'
+        : raw
     }
 
     /* ── 选择态：哪几仓库的分支/变更正在左栏一起看 ──
@@ -410,7 +490,24 @@
        list（repoListFor 的那份）、effective（当前生效仓库路径；种进行当第一行之后的行）、
        pick（受控单选才给：本页正在编辑的仓库路径。给了它，单击行 = 换编辑目标，
        不碰多选也不给「全部」；不给 = 两块侧栏的多选模式，行为与从前一字不差）、
-       onSingle(path)、onAll()、onAdd(path)→Promise、onRemove(path)→Promise */
+       onSingle(path)、onAll()、onAdd(path)→Promise、onRemove(path)→Promise
+
+       v0.4.0 起的**就地操作**（仓库行右键菜单 + 折叠标题行的恢复入口）全部由一个
+       总开关决定：`props.onRepoHide` 给没给。没给 = 这个调用方（配置页的受控单选
+       变体、面板说明页底下那份清单）整段新 UI 一个都不出现，渲染结果与 v0.3 逐字节
+       相同 —— 与 WorktreeBox 的 canRemove / canAct 同一条先例。给全了才是完整菜单：
+         onRepoHide(path)       隐藏（账本动作，持久化在插件配置的 hiddenRepos）
+         onRepoUnhide(path)     恢复一条
+         onRepoUnhideAll()      全部恢复
+         onRepoDelete(path)     真实删除文件夹（不可恢复，本组件负责两段式武装）
+         onRepoRescan()         重新扫描仓库（与面板 ⟳ 同一语义）
+         onRepoOpenChanges(path)切变更页提交（不碰 git 索引）
+         onRepoFetch(path) / onRepoPull(path) / onRepoPush(path)  网络三件
+         onRepoCopyPath(path)   写剪贴板
+       `onRepoDelete` 没给时第 10 项（真实删除文件夹…）不画，其余照画 —— 与 PRD
+       2.1 最后那一条对应。所有动作返回值统一成 {ok, text}（或 Promise 的它），
+       本组件只负责把它摆进块内 note，不做第二次折话；失败（Promise rejected）用
+       repoActionProblem 折成人话。 */
     function RepoSwitcher(props) {
       const sessionId = props.sessionId
       const pane = props.pane
@@ -438,6 +535,124 @@
       /* 折叠只收起这一块的行，不碰任何仓库选择，跟着组件挂载走（换会话面板重挂、
          折叠复位）就够了 —— 存模块层反而要在换工作区时多清一份。 */
       const [folded, setFolded] = React.useState(false)
+
+      /* ── v0.4.0 的就地操作：状态与总开关（全部照 WorktreeBox v1.4 / v1.5 的先例）──
+         canMenu = 调用方给了 onRepoHide 才有这一段（行右键菜单、折叠标题行右键菜单、
+         分支切换器浮层、块内 note，给没给决定整个 v0.4.0 UI 出不出现）；
+         menu：菜单的开合（null = 关着；{kind:'row'|'head', path, x, y}），浮层是
+           80-panel.js 的 ContextMenu —— 光标锚定、点外/Esc/滚动/resize 关闭全都白拿，
+           不另造第二套；
+         arm：两段式武装的键（只有 'delete:<完整路径>' 一种，带完整路径 = 两个仓库
+           互相不命中；开新菜单、切生效仓库、菜单关掉都作废上一次的武装，与 80-panel.js
+           的 ctxArm 同一条先例）；
+         busy：动作在飞（菜单项一并禁用，挡住第二下）；
+         note：块内辅助信息格 —— 动作的成败汇总（红字/绿字，点一下收起），与 worktree
+           块的 note 同一格调：仓库块是辅助信息，它的失败不上面板顶部错误横幅；
+         picker：分支切换器浮层的开合（null = 关着；{path, x, y}），里面就是面板那只
+           分支切换器本体（BranchPicker，70-branchpicker.js）。 */
+      const canMenu = typeof props.onRepoHide === 'function'
+      const canDelete = canMenu && typeof props.onRepoDelete === 'function'
+      const [menu, setMenu] = React.useState(null)
+      const [arm, setArm] = React.useState('')
+      /* note 的初值从交接账里取（见 repoNoteHandoff）：这一块刚被重挂时，上一条
+         回执还在账上，取过来继续显示；取过即删。 */
+      const noteKey = repoNoteKey(sessionId, pane)
+      const [note, setNote] = React.useState(function () {
+        const pending = repoNoteHandoff[noteKey]
+        if (pending === undefined) return null
+        delete repoNoteHandoff[noteKey]
+        return pending
+      })
+      /* 写回执的唯一出口：组件 state 与交接账一起写 —— 重挂时才有得取。 */
+      const showNote = function (next) {
+        if (next === null) delete repoNoteHandoff[noteKey]
+        else repoNoteHandoff[noteKey] = next
+        setNote(next)
+      }
+      const [picker, setPicker] = React.useState(null)
+      const [pickerBox] = React.useState(function () { return { node: null } })
+      useOutsideDismiss(picker !== null, function () { setPicker(null) }, [pickerBox])
+
+      /* 仓库一换，上了膛的菜单项与开着的菜单、分支浮层一并放下 —— 与 80-panel.js
+         applyRepo 清 ctxMenu 同一条规矩（武装是「对着那一行」的，换行之后不该还
+         上着膛）。清单换了（隐藏/删除/恢复落地）同样放下：菜单里那一行可能已经
+         不在了，留着只会让人点到一条幽灵。
+         **note 不在这里清**：隐藏 / 删除掉的正好是生效仓库时，面板必然把生效仓库
+         回落到别的仓库 —— 那一次回落会把「刚做了什么」的回执一起抹掉，而这句话
+         恰恰是读者下一步的依据。note 只在下一次动作开始时（runRepoAction）与读者
+         点一下它时消失。 */
+      React.useEffect(function () {
+        setArm(''); setMenu(null); setPicker(null)
+      }, [effective])
+      React.useEffect(function () {
+        setMenu(null); setPicker(null)
+      }, [
+        list.repos.join('\u0000'),
+        (Array.isArray(list.hidden) ? list.hidden : []).join('\u0000'),
+      ])
+
+      /* 菜单的坐标：ContextMenu 落 position:fixed 的视口坐标，但面板根节点在宽度
+         记忆过时带着 translateX(-50%) 的 transform —— 带 transform 的祖先成了 fixed
+         后代的包含块，那时坐标得换成「相对面板」的那一套，否则错位一个面板左上角。
+         wtMenuPos 就是 25-worktree.js 里为这件事写的那一支（80-panel.js ctxMenuPos
+         同一套换法），这里原样复用 —— 坐标换算是同一件事，抄第二份迟早漂移。 */
+      const menuPos = menu === null ? { left: 0, top: 0 } : wtMenuPos(menu.x, menu.y)
+      const pickerPos = picker === null ? { left: 0, top: 0 } : wtMenuPos(picker.x, picker.y)
+
+      /* 开菜单（行 / 标题行两处入口）：拦掉浏览器自带菜单的规矩与提交行/分支行同一
+         条（preventDefault + stopPropagation），先作废上一次的武装再开。右键不触发
+         onClick，标题行的折叠 toggle 天然不受扰。 */
+      const openMenu = function (kind, path, event) {
+        if (canMenu !== true) return
+        if (event != null) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        setArm('')
+        setMenu({
+          kind: kind, path: path,
+          x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
+          y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
+        })
+      }
+
+      /* 一个动作的统一执行口：关菜单、清武装、上 busy，成功与失败都折成 note。
+         调用方只给一条 work 函数（返回 Promise<{ok,text}>）；reject（运输层失败、
+         rpc 把 ok:false 抛上来）用 repoActionProblem 折话。返回值不是 Promise
+         （有的调用方只是切页、不同步返回）时直接收工，不假装有一个答案。 */
+      const runRepoAction = function (work, path) {
+        if (busy === true || canMenu !== true) return
+        setMenu(null)
+        setArm('')
+        showNote(null)
+        setBusy(true)
+        let promise = null
+        try {
+          promise = work()
+        } catch (failure) {
+          setBusy(false)
+          showNote({ ok: false, text: repoActionProblem(failure, path) })
+          return
+        }
+        if (promise == null || typeof promise.then !== 'function') { setBusy(false); return }
+        promise.then(function (reply) {
+          setBusy(false)
+          showNote(reply != null && reply.text != null
+            ? { ok: reply.ok === true, text: text(reply.text) }
+            : { ok: false, text: '这一步没有得到答复，也没有做任何改动' })
+        }, function (failure) {
+          setBusy(false)
+          showNote({ ok: false, text: repoActionProblem(failure, path) })
+        })
+      }
+
+      /* 没有答复的中介动作（切页 / 扫描 / 复制路径里的写剪贴板）：关菜单、清武装。 */
+      const fireAndForget = function (work) {
+        if (busy === true || canMenu !== true) return
+        setMenu(null)
+        setArm('')
+        if (typeof work === 'function') work()
+      }
 
       /* 手动加：路径交给 Host 校验（存在且是仓库）并持久化；答复里带着整份新清单。
          失败的那句话摆在输入框下面 —— 这一行错误是关于这一次输入的，不该升到面板
@@ -485,16 +700,296 @@
           ? h('span', { key: 'now', className: 'dsh-git-repo-now', title: effective + '\n当前生效仓库' },
             '● ' + repoShortName(labels, effective))
           : null)
+      /* ── 两副菜单的内容（v0.4.0）──
+         行菜单：PRD 2.1 那十项，顺序与语义一条不改。禁用不是藏起来 —— 不可用的项
+         照画、置灰，悬停把「为什么不可用」写成完整的句子；危险项从第一眼起就是
+         红字（dsh-git-menu-danger），第一次点只把文字换成「确认删除整个文件夹 X」，
+         第二次点才发请求（armed 两段式，与 worktree 的「清除这个 worktree」、
+         80-panel.js 分支删除菜单的 ctxArm 同一条先例）。
+         标题行菜单：PRD 2.2 那两件事（显示隐藏的仓库 › / 重新扫描仓库），折叠与
+         展开两种状态都开 —— 收起时它正是唯一还在的一行。
+
+         两个函数都是「按当前 state 现算」的：菜单浮层只在 menu 非 null 时挂，
+         算的那一帧就是读者右键的那一帧。 */
+      const rowMenuItems = function (path) {
+        const at = text(path)
+        const missing = list.missing.indexOf(at) >= 0
+        const isEffective = at.length > 0 && at === effective
+        const manual = list.manual.indexOf(at) >= 0
+        const linked = list.links.indexOf(at) >= 0
+        const busyNow = busy === true
+        /* missing 行能做的事很少（它标记的目录已经不在磁盘上了）：依赖 git 的四个
+           动作全部置灰，理由用同一句话 —— 每一处都写一遍只会写得不一样。 */
+        const goneWhy = '这一行标记的是「已不存在」的目录（磁盘上已经没有它了）—— 这一项要在那个目录里执行，先把它恢复到盘上再来'
+        const noHook = '这个调用方没有接上这一步的动作（面板的侧栏与变更页都接上了）'
+        const items = []
+        /* ① 设为生效仓库：与单击行是同一件事。已经是生效仓库时置灰（再点一次没有
+           任何效果，置灰比「点了什么也没发生」诚实）。 */
+        items.push(h('button', {
+          key: 'cur', type: 'button', className: 'dsh-git-menu-item',
+          title: isEffective
+            ? '这一行已经是生效仓库了 —— 历史、chip、提交、推送都作用在它身上'
+            : at + '\n把生效仓库切到这一行：历史、chip、提交、推送都跟着换（单击行是同一件事）',
+          disabled: busyNow || isEffective,
+          onClick: function (event) {
+            stopEvent(event)
+            fireAndForget(function () { props.onSingle(at) })
+          },
+        }, '设为生效仓库'))
+        /* ② 去变更页提交…：切页 + 切生效仓库 + 清掉勾选账本里不带仓库前缀的那一层，
+           git 的暂存（索引）一个字节不动 —— 与 worktree 块的同一项同一套话术。 */
+        items.push(h('button', {
+          key: 'changes', type: 'button', className: 'dsh-git-menu-item',
+          title: missing
+            ? goneWhy
+            : at + '\n切到变更页，并把生效仓库切到这一行：接着就能勾文件、写信息、提交。'
+              + '\n会清掉面板里攒的勾选（勾选账本按「不带仓库前缀」的裸键存，切仓库时不清就会串仓库）；'
+              + 'git 的暂存（索引）一个字节不动',
+          disabled: busyNow || missing || typeof props.onRepoOpenChanges !== 'function',
+          onClick: function (event) {
+            stopEvent(event)
+            fireAndForget(function () {
+              if (typeof props.onRepoOpenChanges === 'function') props.onRepoOpenChanges(at)
+            })
+          },
+        }, '去变更页提交…'))
+        /* ③ 切换分支…：在这个位置弹面板那只分支切换器本体（不是把分支铺进菜单 ——
+           分支没有上限，而菜单只有 320px；搜索、本地/远端分组、当前位置标记、脏树
+           两段都在切换器里，一条都不该在这里重写）。选中即 git checkout，请求带
+           appliedRepo 让宿主把两侧读缓存一起作废。 */
+        items.push(h('button', {
+          key: 'switch', type: 'button', className: 'dsh-git-menu-item',
+          title: missing
+            ? goneWhy
+            : at + '\n在这个仓库自己的目录里换分支：选中即 git checkout（只改这一行，别处不动）。'
+              + '\n浮层里还能搜索、看本地/远端分组与当前位置；远端分支会建同名本地跟踪分支。'
+              + (linked ? '\n这是链接工作区（.git 是文件）：切的是它指向的那个版本库共用的一份引用' : ''),
+          disabled: busyNow || missing,
+          onClick: function (event) {
+            stopEvent(event)
+            setArm('')
+            setMenu(null)
+            setPicker({
+              path: at,
+              x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
+              y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
+            })
+          },
+        }, '切换分支…'))
+        /* ④⑤⑥ 网络三件：取回 / 拉取 / 推送。执行目录都是这一行（请求里 repo = 这一
+           行），生效仓库默认一动不动。 */
+        const netItems = [
+          {
+            key: 'fetch', label: '取回（fetch）',
+            why: '从所有远端取回最新的引用（远端分支、tag），不动工作区和当前分支；执行目录 = ' + at,
+            on: function () { return props.onRepoFetch(at) },
+            hook: props.onRepoFetch,
+          },
+          {
+            key: 'pull', label: '拉取（pull）',
+            why: at + '\n把这一行站着的分支从它的上游拉下来并合入（没有上游时先按同名远端分支绑定再拉）；'
+              + '有未提交改动时 git 会自己拒绝，原话会显示在下面',
+            on: function () { return props.onRepoPull(at) },
+            hook: props.onRepoPull,
+          },
+          {
+            key: 'push', label: '推送…',
+            why: at + '\n把这一行站着的分支推上去：先弹确认框列一遍要推的提交，点「推送」才真推；'
+              + '没有可用远端时确认框里会说清原因（面板不给强制推送）',
+            on: function () { return props.onRepoPush(at) },
+            hook: props.onRepoPush,
+          },
+        ]
+        for (let i = 0; i < netItems.length; i += 1) {
+          const one = netItems[i]
+          items.push(h('button', {
+            key: one.key, type: 'button', className: 'dsh-git-menu-item',
+            title: missing ? goneWhy : (typeof one.hook === 'function' ? one.why : noHook),
+            disabled: busyNow || missing || typeof one.hook !== 'function',
+            onClick: function (event) {
+              stopEvent(event)
+              runRepoAction(one.on, at)
+            },
+          }, one.label))
+        }
+        /* ⑦ 复制仓库路径：永远可用（写不进剪贴板时 note 里给手动复制的出路）。 */
+        items.push(h('button', {
+          key: 'copy', type: 'button', className: 'dsh-git-menu-item',
+          title: typeof props.onRepoCopyPath === 'function'
+            ? '把这一行的完整路径复制到剪贴板：' + at
+            : noHook,
+          disabled: busyNow || typeof props.onRepoCopyPath !== 'function',
+          onClick: function (event) {
+            stopEvent(event)
+            runRepoAction(function () { return props.onRepoCopyPath(at) }, at)
+          },
+        }, '复制仓库路径'))
+        items.push(h('div', { key: 'sep-own', className: 'dsh-git-menu-sep' }))
+        /* ⑧ 隐藏这个仓库：账本动作（持久化进这个项目的插件配置），不动 repos /
+           repoDirs，磁盘一个字节不动 —— missing 行也能隐藏（恢复时按路径回来，
+           它落回「已不存在」那一行）。 */
+        items.push(h('button', {
+          key: 'hide', type: 'button', className: 'dsh-git-menu-item',
+          title: at + '\n从仓库列表里收起这一行：所有用到这份清单的地方都不再列出它'
+            + '（历史页、变更页「全部」计数、工作树页的仓库组、配置页的仓库组）。'
+            + '\n只是账本动作：磁盘上的目录、.git 与手动登记一个字节不动，'
+            + '在仓库列表折叠处的标题行上右键就能逐条恢复或全部恢复。',
+          disabled: busyNow || typeof props.onRepoHide !== 'function',
+          onClick: function (event) {
+            stopEvent(event)
+            runRepoAction(function () { return props.onRepoHide(at) }, at)
+          },
+        }, '隐藏这个仓库'))
+        /* ⑨ 从列表移除：只有**手动登记的仓库**与 missing 行出现（扫描来的仓库不画
+           这一项 —— 它下次扫描还会回来，改由「隐藏」承担）。等价行上那枚 ×。 */
+        if (manual || missing) {
+          items.push(h('button', {
+            key: 'remove', type: 'button', className: 'dsh-git-menu-item',
+            title: at + '\n从这个项目的仓库清单里移除这一条登记（磁盘上的目录与 .git 一个字节不动）。'
+              + (missing ? '\n它已经不在磁盘上了，这一项只是把这条死路径从清单里清掉。' : '')
+              + (missing ? '' : '\n下次扫描仍然会扫到它的话，它还会回来 —— 想让它一直不出现请用「隐藏」。'),
+            disabled: busyNow || typeof props.onRemove !== 'function',
+            onClick: function (event) {
+              stopEvent(event)
+              runRepoAction(function () {
+                return props.onRemove(at).then(function () {
+                  return { ok: true, text: '已从列表移除 ' + at + '（只是不再列出；磁盘上的目录与 .git 一个字节没动）' }
+                })
+              }, at)
+            },
+          }, '从列表移除'))
+        }
+        /* ⑩ 真实删除文件夹…：缺省不画（onRepoDelete 没给、或这一行是 missing ——
+           目录本来就不在了，没有可删的东西；登记目录组头也不画，那是容器，移除走
+           组头那枚 ×）。两段式武装：第一次点只换文字，不发任何请求。 */
+        if (canDelete === true && missing !== true) {
+          const armed = arm === 'delete:' + at
+          const dangerWhy = '删掉的是磁盘上的整个文件夹，不是「从列表移除」；'
+            + '.git、未跟踪文件、未提交改动、没推送的提交一起消失，找不回来'
+          /* 悬停要把两件事说全：**这一步删的是什么**（磁盘上的整个文件夹，不是账本），
+             以及**现在点下去会怎样**（第一次只变红字，第二次才真删）。链接工作区那一行
+             额外警告主仓库里会留一条 worktree 登记（PRD 2.4 的那一条）。 */
+          const dangerTitle = at + '\n' + dangerWhy
+            + (linked
+              ? '\n\n⚠ 这是链接工作区（.git 是文件）：删掉后主仓库里还留着一条 worktree 登记，'
+                + '需要在主目录里 git worktree prune 才能清掉'
+              : '')
+            + (armed
+              ? '\n\n再点一次就真的删了 —— 没有回收站，也没有撤销。'
+              : '\n\n（第一次点只把这一项变成红字确认，不发任何请求；第二次点才真删。）')
+          items.push(h('button', {
+            key: 'delete', type: 'button',
+            className: 'dsh-git-menu-item dsh-git-menu-danger',
+            title: dangerTitle,
+            disabled: busyNow,
+            onClick: function (event) {
+              stopEvent(event)
+              if (armed !== true) { setArm('delete:' + at); return }
+              runRepoAction(function () { return props.onRepoDelete(at) }, at)
+            },
+          }, armed
+            ? '确认删除整个文件夹 ' + repoShortName(labels, at)
+            : '真实删除文件夹…'))
+        }
+        /* 菜单底部一行压暗小字：执行目录的完整路径（同一个工作区里几个仓库的短名
+           可能一样，动手前最后看到的是路径而不是短名）。 */
+        items.push(h('div', { key: 'sep-say', className: 'dsh-git-menu-sep' }))
+        items.push(h('div', {
+          key: 'say', className: 'dsh-git-menu-dim dsh-git-menu-pad dsh-git-repo-path',
+          title: '执行目录：' + at,
+        }, '执行目录：' + at))
+        return items
+      }
+
+      const headMenuItems = function () {
+        const hiddenList = Array.isArray(list.hidden) ? list.hidden : []
+        const count = hiddenList.length
+        const subs = []
+        for (let i = 0; i < count; i += 1) {
+          const one = hiddenList[i]
+          subs.push(h('button', {
+            key: 'h:' + one, type: 'button', className: 'dsh-git-menu-item',
+            title: one + '\n恢复这一个仓库：它回到清单里原来的分组（手动登记的仍算手动登记）。'
+              + '恢复是账本动作，不做磁盘探测 —— 盘上已经不在的路径照样恢复，'
+              + '它落回「已不存在」那一行，可以再用「从列表移除」清掉。',
+            disabled: busy === true,
+            onClick: function (event) {
+              stopEvent(event)
+              runRepoAction(function () { return props.onRepoUnhide(one) }, one)
+            },
+          }, repoShortName(labels, one)))
+        }
+        if (count > 0) subs.push(h('div', { key: 'sep-all', className: 'dsh-git-menu-sep' }))
+        subs.push(h('button', {
+          key: 'unhide-all', type: 'button', className: 'dsh-git-menu-item',
+          title: count === 0
+            ? '这个工作区没有隐藏的仓库'
+            : '把 ' + String(count) + ' 个隐藏的仓库一次全部恢复（账本动作：盘上已经不在的照样恢复，落回「已不存在」那一行）',
+          disabled: busy === true || count === 0,
+          onClick: function (event) {
+            stopEvent(event)
+            runRepoAction(function () { return props.onRepoUnhideAll() }, '')
+          },
+        }, '全部恢复（' + String(count) + ' 条）'))
+        return [
+          h(MenuSub, {
+            key: 'unhide',
+            label: '显示隐藏的仓库',
+            title: count === 0
+              ? '这个工作区没有隐藏的仓库'
+              : '逐条恢复被隐藏的仓库（共 ' + String(count) + ' 条）：点哪一条就恢复哪一条，'
+                + '它们回到清单里原来的分组',
+            disabled: busy === true || count === 0 || typeof props.onRepoUnhide !== 'function'
+              || typeof props.onRepoUnhideAll !== 'function',
+          }, subs),
+          h('div', { key: 'sep-scan', className: 'dsh-git-menu-sep' }),
+          h('button', {
+            key: 'rescan', type: 'button', className: 'dsh-git-menu-item',
+            title: '重新扫一遍这个工作区里的仓库（与面板 ⟳ 同一语义）：新 clone / 新 init 进来的目录不必重开面板就会出现；'
+              + '读的是磁盘现在有什么，不是缓存的旧账',
+            disabled: busy === true || typeof props.onRepoRescan !== 'function',
+            onClick: function (event) {
+              stopEvent(event)
+              fireAndForget(function () {
+                if (typeof props.onRepoRescan === 'function') props.onRepoRescan()
+              })
+              showNote(null)
+            },
+          }, '重新扫描仓库'),
+          h('div', { key: 'sep-say', className: 'dsh-git-menu-sep' }),
+          h('div', { key: 'say', className: 'dsh-git-menu-dim dsh-git-menu-pad' },
+            '隐藏 = 从仓库列表里收起（持久化在这个项目的插件配置里，换浏览器、换机器都还在）；恢复是账本动作，不做磁盘探测。'),
+        ]
+      }
+
+      /* 标题行同时也是**隐藏仓库的找回入口**（v0.4.0）：右键这一行开的是标题行菜单
+         （「显示隐藏的仓库 ›」+「重新扫描仓库」），折叠与展开两种状态都开 —— 收起
+         时它正是唯一还在的一行，读者要找的那批仓库就藏在这行后面。窗口开不开仍由
+         canMenu 决定（配置页那两处不传回调 = 一个手势都不多）。
+         有隐藏项时名字后面挂一枚压暗小字「隐藏 M」（M = 账上的条数，N=仓库 N 是
+         **可见**仓库数 —— 隐藏的不算，这是 PRD 定的口径）；悬停说清怎么恢复。 */
+      const hiddenNow = Array.isArray(list.hidden) ? list.hidden : []
+      const headTitle = (folded ? '展开仓库列表' : '收起仓库列表（' + (picking ? '本页正在编辑的仓库' : '当前生效仓库') + '仍显示在标题行）')
+        + (canMenu === true ? '\n右键这一行：显示隐藏的仓库 / 重新扫描仓库' : '')
       rows.push(h('div', {
         key: 'repo-head',
         className: 'dsh-git-repo-head',
-        title: folded ? '展开仓库列表' : '收起仓库列表（' + (picking ? '本页正在编辑的仓库' : '当前生效仓库') + '仍显示在标题行）',
+        title: headTitle,
         onClick: function () { setFolded(!folded) },
+        onContextMenu: canMenu === true
+          ? function (event) { openMenu('head', '', event) }
+          : undefined,
       },
         h('span', { key: 'c', className: 'dsh-git-repo-caret' + (folded ? ' dsh-git-repo-caret-off' : '') },
           h(Icon, { name: 'down', size: 10 })),
         h('span', { key: 'i', className: 'dsh-git-repo-head-ico' }, h(Icon, { name: 'repo', size: 12 })),
         h('span', { key: 't', className: 'dsh-git-repo-head-name' }, '仓库 ' + String(shown.length)),
+        hiddenNow.length > 0
+          ? h('span', {
+            key: 'hid', className: 'dsh-git-repo-hid',
+            title: '已隐藏 ' + String(hiddenNow.length) + ' 个仓库：右键这一行可以逐条恢复或全部恢复',
+          }, '隐藏 ' + String(hiddenNow.length))
+          : null,
         foldNow,
         list.phase === 'scanning' || list.phase === 'idle'
           ? h('span', { key: 's', className: 'dsh-git-repo-note' }, '正在扫描…')
@@ -502,7 +997,48 @@
             ? h('span', { key: 'f', className: 'dsh-git-repo-note' }, '扫描失败')
             : (list.note.length > 0 ? h('span', { key: 'n', className: 'dsh-git-repo-note', title: list.note }, '…') : null))))
 
-      if (folded) return h('div', { className: 'dsh-git-repo-box' }, rows)
+      /* 菜单浮层与块内 note：先算出来，折叠态与展开态都要挂（收起来时也要能恢复
+         隐藏项、也要看得到刚才那一步的成败）。 */
+      const menuNode = menu === null ? null : h(ContextMenu, {
+        key: 'repo-menu', open: true, x: menuPos.left, y: menuPos.top,
+        onClose: function () { setMenu(null); setArm('') },
+      }, menu.kind === 'row' ? rowMenuItems(menu.path) : headMenuItems())
+      const pickerNode = picker === null ? null : h('div', {
+        key: 'repo-picker',
+        className: 'dsh-git-switch dsh-git-repo-picker',
+        style: { left: String(pickerPos.left) + 'px', top: String(pickerPos.top) + 'px' },
+        ref: function (node) { pickerBox.node = node },
+      }, h(BranchPicker, {
+        sessionId: sessionId,
+        repo: picker.path,
+        mode: 'panel',
+        /* 生效仓库另外递给它做双侧缓存失效（BranchPicker 的 request 会带上
+           appliedRepo）：动作在被右键那一行的目录里执行，而面板的 refs / status
+           是按生效仓库缓存的 —— 两边一起作废，否则切完分支行上的小字还是旧账。 */
+        appliedRepo: effective,
+        /* 未提交改动数客户端对非生效仓库没有读数，递 0 —— 切换器天生是「先试，
+           被 git 拒了再给『暂存改动并切到 X』」那两段，不前置读（与 worktree 行
+           的「切换分支…」同一条）。 */
+        dirty: 0,
+        onDone: function () { setPicker(null) },
+        onClose: function () { setPicker(null) },
+      }))
+      const noteNode = note === null ? null : h('div', {
+        key: 'repo-note',
+        className: 'dsh-git-repo-msg ' + (note.ok === true ? 'dsh-git-repo-msg-ok' : 'dsh-git-repo-msg-bad'),
+        title: note.ok === true ? '这一步完成了（点一下收起这句话）' : '这一步没成（点一下收起这句话）',
+        onClick: function () { showNote(null) },
+      }, note.text)
+
+      if (folded) {
+        /* 折叠态：清单行全收起，但标题行的右键（恢复隐藏项 / 重新扫描）与结果
+           都要有地方待着 —— 菜单挂在浮层里（fixed 定位，挂哪都不占版面），note
+           跟着块走。 */
+        if (noteNode !== null) rows.push(noteNode)
+        if (menuNode !== null) rows.push(menuNode)
+        if (pickerNode !== null) rows.push(pickerNode)
+        return h('div', { className: 'dsh-git-repo-box' }, rows)
+      }
 
       /* 「全部」在列表最前面。单击和 Ctrl+单击都是全选语义（需求如此：多选时再点
          「全部」就是全选）；它永远不改生效仓库 —— 生效仓库只跟某个仓库行的单击走。
@@ -540,7 +1076,10 @@
             + (linked ? '\n.git 是链接文件（git worktree 或子模块）' : '')
             + (picking
               ? '\n单击 = 选中为本页正在编辑的仓库（提交身份、远端、换行符都改它；不改生效仓库）'
-              : '\n单击 = 切换为生效仓库；Ctrl+单击 = 加入/移出多选'),
+              : '\n单击 = 切换为生效仓库；Ctrl+单击 = 加入/移出多选')
+            + (canMenu === true
+              ? '\n右键 = 就地操作这一行（设为生效仓库 / 去变更页提交 / 切换分支 / 取回 / 拉取 / 推送 / 复制路径 / 隐藏 / 从列表移除 / 真实删除文件夹）'
+              : ''),
           onClick: function (event) {
             if (picking) { props.onSingle(path); return }
             if (event != null && (event.ctrlKey === true || event.metaKey === true)) {
@@ -549,6 +1088,13 @@
             }
             props.onSingle(path)
           },
+          /* v0.4.0：右键这一行 = 就地干活（换分支 / 取回 / 拉取 / 推送 / 去变更页
+             提交 / 复制路径 / 隐藏 / 从列表移除 / 真实删除）。单击仍然只是「选」，
+             两句话在行悬停里钉开来说。canMenu 没开时连这个手势都不挂（老调用方
+             逐字节不变）。 */
+          onContextMenu: canMenu === true
+            ? function (event) { openMenu('row', path, event) }
+            : undefined,
         },
           h('span', { key: 'm', className: 'dsh-git-repo-mark' }, isCur ? '●' : ''),
           h('span', { key: 'g', className: 'dsh-git-repo-glyph' }, h(Icon, { name: 'repo', size: 12 })),
@@ -626,7 +1172,15 @@
         rows.push(h('div', {
           key: 'gone:' + path,
           className: 'dsh-git-repo-row dsh-git-repo-gone',
-          title: path + '\n这个目录已经不存在（或不再是 git 仓库）',
+          title: path + '\n这个目录已经不存在（或不再是 git 仓库）'
+            + (canMenu === true
+              ? '\n右键 = 复制路径 / 隐藏这一行 / 从列表移除（目录不在了，没有可删的文件夹）'
+              : ''),
+          /* missing 行的右键（v0.4.0）：只留「复制路径 / 隐藏 / 从列表移除」——
+             依赖 git 与磁盘的四项照画但置灰（禁用不是藏起来），悬停说明原因。 */
+          onContextMenu: canMenu === true
+            ? function (event) { openMenu('row', path, event) }
+            : undefined,
         },
           h('span', { key: 'm', className: 'dsh-git-repo-mark' }, ''),
           h('span', { key: 'g', className: 'dsh-git-repo-glyph' }, h(Icon, { name: 'repo', size: 12 })),
@@ -664,6 +1218,13 @@
       if (problem.length > 0) {
         rows.push(h('div', { key: 'repo-problem', className: 'dsh-git-repo-problem' }, problem))
       }
+      /* 块内 note（v0.4.0）：动作的成败写在这里，点一下收起 —— 与 worktree 块的清除
+         报账同一格调（仓库块是辅助信息，它的失败不上面板顶部错误横幅）。垫在动作
+         行下面：清单是主角，这句话是脚注。 */
+      if (noteNode !== null) rows.push(noteNode)
+      /* 两副浮层垫最后（fixed 定位，挂哪都不占版面）：菜单与分支切换器。 */
+      if (menuNode !== null) rows.push(menuNode)
+      if (pickerNode !== null) rows.push(pickerNode)
       /* 整块收进一个容器（.dsh-git-repo-box，46-css.js）：仓库行和下面分支树的行
          原来是同一种平铺行，读者分不出「上面在切仓库、下面在看分支」。 */
       return h('div', { className: 'dsh-git-repo-box' }, rows)

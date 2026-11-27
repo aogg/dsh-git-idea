@@ -324,6 +324,14 @@ onRpc('git/repos', function (input) { return readWorkspaceRepos(input) })
 
 onRpc('git/repos-save', function (input) { return saveWorkspaceRepo(input) })
 
+/* 真实删除一个仓库的文件夹（61-repos.js 末尾的 repoDeleteRun，v0.4.0）：把磁盘上的
+   整个目录递归删掉（含 .git、未跟踪文件、未提交改动、没推送的提交），不可恢复 ——
+   客户端是两段式确认（第一次点只变红字）以后才发到这里。守卫全在动磁盘之前过：
+   工作区本身 / 它的上级目录、不是仓库根、路径已不存在（只清账本，答 removed:'gone'），
+   任何一条不过都 ok:false + 中文原因、磁盘一个字节不动。它**不进「命令」页**（不是
+   git 命令）；答复带合并后的最新清单，客户端一次往返换掉整份列表。 */
+onRpc('git/repo-delete', function (input) { return repoDeleteRun(input) })
+
 /* 生效仓库的后端账（61-repos.js 末尾那两条）：按工作区一区一格存进插件配置 ——
     生效仓库跟的是这个工作区，不是某一次会话。读（git/repo-applied）对记下却已
     不在、或 git 已读不动的仓库（gitlink 断链的 worktree）答 stale 自愈（不套用、

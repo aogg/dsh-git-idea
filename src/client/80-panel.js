@@ -3634,16 +3634,332 @@
         })
       }
 
+      /* ── 仓库行右键菜单的动作（24-repos.js v0.4.0，PRD「仓库列表右键菜单」）──
+
+         共同事实：**执行目录 = 被右键的那一行**（请求里的 repo 是那个仓库路径），
+         生效仓库默认一动不动 —— 两个例外写在下面（去变更页提交、隐藏/删除掉的是
+         当前生效仓库时回落到第一个可见仓库）。请求里带上 appliedRepo 时，宿主的
+         写路径会把执行目录与生效仓库两侧读缓存一起作废（68-detail.js 的 panelMutate）
+         —— 否则切完分支、推完提交，行上的小字与 ↑ 徽章都还是旧账。
+
+         每个回调都答一个 {ok, text}（或它的 Promise）：块内 note 只负责显示，
+         折人话在这里做（repoActionProblem 是 24-repos.js 的那一份）。成败不上面板
+         顶部错误横幅 —— 仓库块与 worktree 块的辅助信息同一格调。 */
+
+      /* 隐藏 / 恢复 / 全部恢复：三个都是账本动作，走 git/repos-save 的同一条入口
+         （saveManualRepo 内部 rpc + adoptReposReply，答复带的是合并后的整份清单）。
+         隐藏或删除掉当前生效仓库时，生效仓库要回落到清单里第一个可见仓库 ——
+         由下面那个 effect 统一做（它看清单的 hidden，不写回隐藏账）。 */
+      const repoHide = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径 —— 没有做任何改动' })
+        return saveManualRepo(sessionId, { hide: at }).then(function () {
+          bump()
+          return { ok: true, text: '已隐藏 ' + at + '：所有仓库清单都不再列出它；在仓库列表折叠处的标题行上右键可以恢复' }
+        }, function (failure) {
+          return { ok: false, text: repoSaveProblem(failure, at) }
+        })
+      }
+
+      const repoUnhide = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径 —— 没有做任何改动' })
+        return saveManualRepo(sessionId, { unhide: at }).then(function () {
+          bump()
+          return { ok: true, text: '已恢复 ' + at + '：它回到清单里原来的分组（盘上已经不在了的话，会落回「已不存在」那一行）' }
+        }, function (failure) {
+          return { ok: false, text: repoSaveProblem(failure, at) }
+        })
+      }
+
+      const repoUnhideAll = function () {
+        return saveManualRepo(sessionId, { unhideAll: true }).then(function () {
+          bump()
+          return { ok: true, text: '已恢复这个工作区里所有隐藏的仓库（账本动作，不做磁盘探测）' }
+        }, function (failure) {
+          return { ok: false, text: repoSaveProblem(failure, '') }
+        })
+      }
+
+      /* 真实删除文件夹（不可恢复）：宿主那边把守卫全部走完才动磁盘，答复带着删除
+         结果与合并后的最新清单 —— 这里 adopt 一次就把整份列表换掉（同 git/repos-save
+         的「一次往返换掉整份列表」纪律），再 bump 让仓库其它读数重读。失败把宿主
+         那句中文原话折给 note（repoActionProblem 认得出 not-a-repository /
+         workspace-path 这些码）。
+
+         **生效仓库回落在这一步里显式做**（隐藏那一路由下面的 effect 管，删除这一路
+         管不了）：被删掉的那一条既不在新清单的 repos 里、也不在 hidden 里（宿主连
+         隐藏账一起清了），所以「hidden 里有 appliedRepo」那条 effect 永远不会为它
+         触发 —— 不补这一下，appliedRepo 就停在一条已经不存在的路径上：`reposShown`
+         的兜底会把它塞进列表画成一行，点开是「不是 Git 仓库」，直到读者亲手点别的
+         仓库才恢复。规矩与隐藏同一句话（PRD 2.3）：回落到清单里第一个可见仓库，
+         清单空了就回落到「没有生效仓库」的既有兜底（applyRepo('')，effectiveRepo
+         于是取 work.repo）。
+         动手条件只有一条：**答复确实带回了一份清单**（ok===true 且 repos 是数组，
+         rpc 只在 ok===true 时才走到这里）。正在扫描 / 读失败的那些帧根本到不了这一
+         行，所以不会把刚从 localStorage 恢复的 appliedRepo 误清。 */
+      const repoDelete = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径 —— 没有动磁盘上的任何东西' })
+        const request = { sessionId: sessionId, repo: at }
+        if (appliedRepo.length > 0 && appliedRepo !== at) request.appliedRepo = appliedRepo
+        return rpc('git/repo-delete', request, '删除失败').then(function (data) {
+          adoptReposReply(sessionId, data)
+          bump()
+          /* 删掉的正好是生效仓库：从答复里取第一个可见仓库（applyRepo 会把这次回落
+             记进 appliedRepos —— 那是「当前该看哪个」的答案，不是隐藏账）。 */
+          const wasApplied = at === appliedRepo
+          let fellBackTo = ''
+          if (wasApplied === true) {
+            fellBackTo = data != null && Array.isArray(data.repos) && data.repos.length > 0 ? text(data.repos[0]) : ''
+            applyRepo(fellBackTo)
+          }
+          const said = data != null && data.removed === 'gone'
+            ? '这个路径已经不在磁盘上了：只把它从账本里清掉（repos / repoDirs / 隐藏账 / 生效仓库）—— ' + at
+            : '已删除 ' + at + '（含 .git 与里面所有文件，不可恢复）'
+          return {
+            ok: true,
+            text: said + (wasApplied === true
+              ? '\n生效仓库已切到 ' + (fellBackTo.length > 0 ? fellBackTo : '（清单里没有可见仓库了 —— 面板回到工作区本身的兜底）')
+              : ''),
+          }
+        }, function (failure) {
+          bump()
+          return { ok: false, text: repoActionProblem(failure, at) }
+        })
+      }
+
+      /* 重新扫描仓库（标题行右键）：与面板 ⟳ 同一语义，重跑 git/repos。整仓读缓存
+         不动（⟳ 那条才需要 flush：它重新读的是仓库内容，这条读的是「有哪些仓库」）。 */
+      const repoRescan = function () {
+        rescanWorkspaceRepos(sessionId)
+        bump()
+      }
+
+      /* 取回 / 拉取 / 推送：执行目录都是被右键那一行。 */
+      const repoFetch = function (path) {
+        const at = text(path)
+        const request = base(at)
+        if (appliedRepo.length > 0 && appliedRepo !== at) request.appliedRepo = appliedRepo
+        return rpc('git/fetch', request, '取回失败').then(function (reply) {
+          /* 生效仓库那一行照顶栏 ⇣ 的秩序：先钉基线再 bump（分支树闪一下净新增
+             的分支）；别的行只 bump，基线是生效仓库的事。 */
+          if (appliedRepo === at) armBranchFetchBaseline(at)
+          bump()
+          const said = reply != null && reply.command != null ? text(reply.command) : ''
+          return { ok: true, text: '已取回远端引用：' + at + (said.length > 0 ? '\n' + said : '') }
+        }, function (failure) {
+          bump()
+          return { ok: false, text: failureText(failure) }
+        })
+      }
+
+      /* 拉取：没有上游时沿用面板既有的兜底（pullPlanOf：refs 里有同名远端分支就先
+         绑定再拉；都没有就打开远端分支选择层）。面板这边没有一个「属于别行仓库」
+         的选择层，所以 pick 那一种结论落成一句话：用分支行右键「修改跟踪分支…」
+         绑一个上游再回来拉。判断本身不重写 —— pullPlanOf 是面板与 chip 分支卡共用
+         的那一份，这里只备它的输入（有没有上游 / 工作区状态是否已知 / refs）。 */
+      const repoPull = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径 —— 没有发任何请求' })
+        const isEffective = appliedRepo === at
+        const workKnown = isEffective
+          ? (work != null && work.ok === true && work.detached !== true)
+          : true
+        /* 「这个分支有没有上游」：生效仓库那一行问面板已经读好的 work（最权威）；
+           别的行读 refs.local 里这一条分支的 upstream（分支树用的就是这一格）——
+           有上游就不带 setUpstream，避免把一次「已经绑好了」的分支再绑一遍
+           （多一条 git 命令、多一条「命令」页记录）。都答不上来就按没有处理：
+           pullPlanOf 会给「先绑定再拉」或「用分支行右键绑一个」的出路。 */
+        const hasUpstreamOf = function (refsData) {
+          if (isEffective) return work != null && work.ok === true && text(work.upstream).length > 0
+          if (refsData == null || refsData.ok !== true) return false
+          const current = Array.isArray(refsData.current) && refsData.current.length > 0 ? text(refsData.current[0]) : ''
+          if (current.length === 0) return false
+          const local = Array.isArray(refsData.local) ? refsData.local : []
+          for (let i = 0; i < local.length; i += 1) {
+            if (local[i] != null && text(local[i].data) === current) return text(local[i].upstream).length > 0
+          }
+          return false
+        }
+        const request = function () {
+          const built = base(at)
+          if (appliedRepo.length > 0 && appliedRepo !== at) built.appliedRepo = appliedRepo
+          return built
+        }
+        const run = function (payload) {
+          return rpc('git/pull', Object.assign(request(), payload == null ? {} : payload), '拉取失败')
+            .then(function (reply) {
+              bump()
+              const bound = reply != null && reply.upstreamSet === true && reply.setUpstream != null
+                ? '（已绑定上游 ' + text(reply.setUpstream.remote) + '/' + text(reply.setUpstream.branch) + '）'
+                : ''
+              if (reply != null && reply.popConflict === true) {
+                return {
+                  ok: true,
+                  text: '拉取完成，但恢复暂存（stash pop）撞了冲突：改动大部分已回工作区，冲突文件已标出 —— '
+                    + '解决后 git add，stash 条目用 git stash drop 清掉',
+                }
+              }
+              return { ok: true, text: '已拉取：' + at + bound }
+            }, function (failure) {
+              bump()
+              return { ok: false, text: failureText(failure) }
+            })
+        }
+        /* 生效仓库这一行用面板已经有的那份 refs（runOp 的同一份账）：省一次读。 */
+        const decide = function (refsData) {
+          const plan = pullPlanOf({
+            payload: {},
+            hasUpstream: hasUpstreamOf(refsData),
+            workKnown: workKnown,
+            refs: refsData,
+          })
+          if (plan.kind === 'apply') return run(plan.payload)
+          if (plan.kind === 'pick') {
+            const name = text(plan.currentName)
+            return Promise.resolve({
+              ok: false,
+              text: '这个分支还没有上游（' + (name.length > 0 ? name : at) + '），refs 里也没有同名的远端分支 —— '
+                + '先用分支行右键「修改跟踪分支…」给它绑一个上游，再回来拉取',
+            })
+          }
+          /* read-refs：refs 还没读到（首帧、刚换仓库、上次读失败）。补读一次，
+             读不动就直接 pull —— 与 decidePull 里「第二次仍旧读不动就直接拉」同一条。 */
+          return callHost('git/refs', base(at)).then(function (data) {
+            if (data != null && data.ok === true) {
+              setRepoRefs(function (previous) {
+                const next = Object.assign({}, previous)
+                next[at] = data
+                return next
+              })
+            }
+            const again = pullPlanOf({ payload: {}, hasUpstream: hasUpstreamOf(data), workKnown: workKnown, refs: data })
+            if (again.kind === 'apply') return run(again.payload)
+            if (again.kind === 'pick') {
+              return {
+                ok: false,
+                text: '这个分支还没有上游，refs 里也没有同名的远端分支 —— 先用分支行右键「修改跟踪分支…」给它绑一个上游，再回来拉取',
+              }
+            }
+            return run(null)
+          }, function () {
+            return run(null)
+          })
+        }
+        const known = isEffective ? refs : repoRefs[at]
+        if (known != null && known.ok === true) return decide(known)
+        return decide(null)
+      }
+
+      /* 推送：复用顶栏 ↑ 那条两段式确认路（先 git/refs 补读该仓库 → push-preview →
+         点「推送」才 git/push），执行目录 = 这一行。分支名先问 refs 的 current ——
+         非生效仓库在客户端没有别的读数；问不到（游离 HEAD / 空仓库）就明确说，
+         不猜一个分支名去推。 */
+      const repoPush = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径 —— 没有发任何请求' })
+        const known = repoRefs[at]
+        const open = function (refsData) {
+          const currents = refsData != null && refsData.ok === true && Array.isArray(refsData.current) ? refsData.current : []
+          const branch = currents.length > 0 ? text(currents[0]) : ''
+          if (branch.length === 0) {
+            return {
+              ok: false,
+              text: '这个仓库没有检出分支（游离 HEAD 或还没有第一条提交），没有可推的分支 —— '
+                + '先在分支列表里切到一条分支再来推',
+            }
+          }
+          /* worktreePush 认「仓库自己读到的 refs」：它已经把这份读数塞进 repoRefs 并
+             交给 ctxPush，确认框里那句「仓库 · 分支」就是这一行。没猜出远端时
+             ctxPush 不会开框，而是在面板顶部说明原因 —— 所以这里的话术只承诺
+             「交给了那只确认框」，不承诺框一定开了（worktree 行的「推送…」同一条）。 */
+          worktreePush(at, branch)
+          return {
+            ok: true,
+            text: '已交给顶栏那只推送确认框：' + at + ' · ' + branch
+              + '（点「推送」才真的推；没有可用远端时会在面板顶部说明原因，面板不给强制推送）',
+          }
+        }
+        if (known != null && known.ok === true) return Promise.resolve(open(known))
+        return callHost('git/refs', base(at)).then(function (data) {
+          setRepoRefs(function (previous) {
+            const next = Object.assign({}, previous)
+            next[at] = data
+            return next
+          })
+          return open(data)
+        }, function (failure) {
+          return { ok: false, text: '读不到这个仓库的分支数据，无法判断要推哪个分支：' + failureText(failure) }
+        })
+      }
+
+      /* 复制仓库路径：写剪贴板；写不进时 note 里给出「手动选中复制」的出路（与
+         copyTextToClipboard 的既有用法同一套回调）。 */
+      const repoCopyPath = function (path) {
+        const at = text(path)
+        if (at.length === 0) return Promise.resolve({ ok: false, text: '这一行没有仓库路径' })
+        return new Promise(function (resolve) {
+          copyTextToClipboard(at, function () {
+            resolve({ ok: true, text: '已复制仓库路径：' + at })
+          }, function () {
+            resolve({ ok: false, text: '浏览器不让写剪贴板 —— 路径是 ' + at + '，可以手动选中复制' })
+          })
+        })
+      }
+
+      /* ── 清单变了以后：生效仓库被隐藏 / 被删掉时回落到第一个可见仓库 ──
+
+         隐藏与删除都是「把这一行从所有清单里拿走」，而生效仓库是另一本账
+         （appliedRepos）—— 不清就会留下一个只在这本账里存在的仓库：面板会为它画一行
+         （reposShown 的兜底）、点开是一页「不是 Git 仓库」。规矩（PRD 2.3）：回落到
+         清单里第一个可见仓库，没有可见的就回落到工作区本身的既有兜底（applyRepo('')，
+         effectiveRepo 于是取 work.repo，与「还没选过仓库」一字不差）。
+         **不把这次回落写回隐藏账**：它只是「当前该看哪个」的答案，隐藏是「这个仓库
+         不存在于清单里」的事实，两件事不能互相改写。
+         依赖只有清单内容（hidden 的键串）与生效仓库：同值不重跑，收敛一次就停。 */
+      const hiddenKey = (Array.isArray(repoList.hidden) ? repoList.hidden : []).join('\u0000')
+      React.useEffect(function () {
+        if (appliedRepo.length === 0) return
+        const hiddenNow = Array.isArray(repoList.hidden) ? repoList.hidden : []
+        let hidden = false
+        for (let i = 0; i < hiddenNow.length; i += 1) {
+          if (text(hiddenNow[i]) === appliedRepo) { hidden = true; break }
+        }
+        if (hidden !== true) return
+        const visible = Array.isArray(repoList.repos) && repoList.repos.length > 0 ? text(repoList.repos[0]) : ''
+        applyRepo(visible)
+      }, [hiddenKey, appliedRepo])
+
       /* 两块侧栏的属性包：组件本身由 RefTree / ChangesPane 用 h() 挂（RepoSwitcher 有
          自己的 useState —— 当函数直接调会把它的钩子混进父组件的钩子序列，换页时数量
-         一变就是坏状态）。 */
-      const repoPropsFor = function (pane) {
+         一变就是坏状态）。
+
+         repoBaseProps 是「老那一套」：配置页的受控单选变体与面板说明页底下那份清单
+         只拿它（不传 v0.4.0 的回调 → 行右键菜单、标题行右键、块内 note 一个都不出现，
+         与从前逐字节相同）。repoPropsFor 在两块侧栏用，把就地操作的十个入口补齐。 */
+      const repoBaseProps = function (pane) {
         return {
           sessionId: sessionId, pane: pane, list: repoList, effective: effectiveRepo,
           onSingle: function (path) { repoSingle(pane, path) },
           onAll: function () { repoAll(pane) },
           onAdd: repoAdd, onRemove: repoRemove,
         }
+      }
+
+      const repoPropsFor = function (pane) {
+        return Object.assign(repoBaseProps(pane), {
+          onRepoHide: repoHide,
+          onRepoUnhide: repoUnhide,
+          onRepoUnhideAll: repoUnhideAll,
+          onRepoDelete: repoDelete,
+          onRepoRescan: repoRescan,
+          onRepoOpenChanges: worktreeOpenChanges,
+          onRepoFetch: repoFetch,
+          onRepoPull: repoPull,
+          onRepoPush: repoPush,
+          onRepoCopyPath: repoCopyPath,
+        })
       }
 
       /* ── what a hidden panel costs ──
@@ -6811,7 +7127,10 @@
             loadWork(next)
           },
         }),
-        h('div', { key: 'setup-repos', className: 'dsh-git-setup-repos' }, h(RepoSwitcher, repoPropsFor('log'))))
+        /* 这一份清单只承担「点一行就打开它」：老那一套 props（repoBaseProps）就够了 ——
+           v0.4.0 的就地操作（行右键菜单、标题行右键、块内 note）在这一页不出现，
+           说明页的样子与从前逐字节相同（PRD 3 的最后一句）。 */
+        h('div', { key: 'setup-repos', className: 'dsh-git-setup-repos' }, h(RepoSwitcher, repoBaseProps('log'))))
       } else if (mergeTarget !== null) {
         /* 三方合并冲突界面占正文（和 diff 同一个下钻形状）。应用成功走既有刷新路：
            ⟳ 级整树重读（冲突组的消失、提交区警告的撤下都由它带出来），成功条说一句

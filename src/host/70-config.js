@@ -47,6 +47,16 @@ function normalizeConfig(raw) {
        归一化与 repos 完全同一套（normalizeRepoMap）：形状相同 —— 工作区 → 绝对
        路径数组 —— 该拦的东西也一样，两份清洗各写一遍只会漂移。 */
     repoDirs: {},
+    /* 隐藏的仓库，与 repos / repoDirs 平行（61-repos.js 的 hiddenReposOf）：
+       工作区 → 绝对路径数组。**隐藏 = 从这个工作区的所有「仓库清单」里消失**，所以
+       过滤发生在 Host 的 readWorkspaceRepos 那一头（repos / missing / links 与
+       dirRepos 的子孙列表一起过滤；manual 是登记账，原样带回），客户端拿到的是已经
+       藏好的清单、自己不再过滤一遍 —— 变更页「全部」计数、历史页仓库下拉、工作树页
+       的仓库组、配置页「仓库」组因此自然一致。隐藏**不改** repos / repoDirs：手动
+       登记仍然在册，恢复（unhide）就回原来那一组。不写进浏览器 localStorage，理由
+       与 repos 同一条（这是这个项目有哪些仓库的事实，不是某台浏览器怎么看它）。
+       归一化用同一个函数（normalizeRepoMap）：形状相同，该拦的东西也一样。 */
+    hiddenRepos: {},
     /* 快捷命令（面板的 ⚡ 按钮，78-actions.js 两侧）。跟 repos 同一个理由：它描述的
        是「这个项目要一键跑什么」，跟着插件走而不是跟着某台浏览器。 */
     quickCommands: [],
@@ -132,6 +142,8 @@ function normalizeConfig(raw) {
   out.repos = normalizeRepoMap(raw.repos)
   /* repoDirs 与 repos 同一个函数归一化（键值形状相同，见 PLUGIN 默认值处说明）。 */
   out.repoDirs = normalizeRepoMap(raw.repoDirs)
+  /* hiddenRepos 与 repos 也是同一个函数（形状相同：工作区 → 绝对路径数组）。 */
+  out.hiddenRepos = normalizeRepoMap(raw.hiddenRepos)
   out.quickCommands = normalizeQuickCommands(raw.quickCommands)
   out.drafts = normalizeDrafts(raw.drafts)
   out.worktreeMains = normalizeWorktreeMains(raw.worktreeMains)

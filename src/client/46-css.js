@@ -767,6 +767,10 @@ textarea.dsh-git-input{resize:vertical}
 /* 折叠后当前生效仓库要还看得见：● 和仓库行里同一个记号（品牌色圆点 = 生效仓库）。 */
 .dsh-git-repo-now{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-brand-primary);font-weight:600}
 .dsh-git-repo-note{margin-left:auto;flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}
+/* 标题行上那枚「隐藏 M」（24-repos.js v0.4.0）：与 .dsh-git-repo-note 同一族（压暗、
+   小一号），但**不**抢 auto 外边距 —— 它要贴在「仓库 N」后面说话（N 是可见仓库数，
+   这枚说还有几个被藏起来了），不是推到行尾的辅助状态。 */
+.dsh-git-repo-hid{flex:none;margin-left:2px;font-size:10px;color:var(--dsw-alias-label-secondary);cursor:inherit}
 /* 行比树行更紧凑（min-height 20px、11px 字号）：块本身的密度和树不同，也是区分
    的一部分。 */
 .dsh-git-repo-row{display:flex;align-items:center;gap:5px;min-height:20px;padding:1px 5px;border-radius:5px;font-size:11px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}
@@ -884,19 +888,19 @@ textarea.dsh-git-input{resize:vertical}
 /* 清除结果的块内辅助信息格（25-worktree.js v1.4）：清除的成败不上面板顶部横幅
     （worktree 块辅助信息的格调，与「读取失败」灰行同一落点），就写在这格里 ——
     红/绿两色（语义 token），白字可折行（一键清除的失败汇总一行一条），点一下收起。 */
-.dsh-git-wt-note{margin:3px 5px 0;padding:2px 6px;border-radius:4px;font-size:10px;line-height:14px;white-space:pre-line;cursor:pointer}
-.dsh-git-wt-note-ok{color:var(--dsw-alias-state-success-primary)}
-.dsh-git-wt-note-bad{color:var(--dsw-alias-state-error-primary)}
+.dsh-git-wt-note,.dsh-git-repo-msg{margin:3px 5px 0;padding:2px 6px;border-radius:4px;font-size:10px;line-height:14px;white-space:pre-line;cursor:pointer}
+.dsh-git-wt-note-ok,.dsh-git-repo-msg-ok{color:var(--dsw-alias-state-success-primary)}
+.dsh-git-wt-note-bad,.dsh-git-repo-msg-bad{color:var(--dsw-alias-state-error-primary)}
 /* worktree 行右键菜单底部那一行「这次执行目录是 <完整路径>」（25-worktree.js v1.5）：
     压暗小字、单行省略号（路径可能很长，全名在 title 里）—— 同一仓库的几个工作区
     长得像，动手前最后看到的是路径而不是分支名。 */
-.dsh-git-wt-path{max-width:288px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-git-wt-path,.dsh-git-repo-path{max-width:288px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* ── worktree 行右键「切换分支…」的分支切换器浮层（25-worktree.js v1.5）──
     光标锚定（left/top 由 js 按 ctxMenuPos 同一套换算写进来），里面就是面板那只
     切换器本体：外观整套借 .dsh-git-switch（圆角 10 / layer-1 / elevation-soft），
     只把定位从 absolute 换成 fixed（光标锚的浮层没有定位祖先可依），宽度跟内容走并
     钳在 92vw —— 手边这一档是「右键一开就能搜」，不是面板里那只 456px 起的大卡。 */
-.dsh-git-wt-picker{position:fixed;z-index:46;min-width:min(320px,calc(100vw - 16px));width:max-content;max-width:min(92vw,460px)}
+.dsh-git-wt-picker,.dsh-git-repo-picker{position:fixed;z-index:46;min-width:min(320px,calc(100vw - 16px));width:max-content;max-width:min(92vw,460px)}
 /* 切换器里「已被别的工作区占着」的本地分支行（70-branchpicker.js 的 props.occupied）：
     压暗 + 行尾小字说占用目录；点它不发请求（把原因说在卡上），所以光标也不必是
     手型 —— 压暗而不隐藏：读者要能看见「这条分支在，但现在切不过去」。 */
