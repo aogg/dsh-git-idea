@@ -31,7 +31,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 import { makeEnv } from './gp69-env.mjs'
 
@@ -58,6 +58,7 @@ const GRAB = '\n    if (ctx != null && typeof ctx.__gp104Grab === \'function\') 
   + ' remedyPlanOf: remedyPlanOf, syncRemedyDoneNote: syncRemedyDoneNote,'
   + ' syncRemedyNoneNote: syncRemedyNoneNote, syncRemedyPullFailNote: syncRemedyPullFailNote,'
   + ' repoRemedyOf: repoRemedyOf, repoRemedyChoiceOf: repoRemedyChoiceOf,'
+  + ' remedyPullPayloadOf: remedyPullPayloadOf,'
   + ' setRepoRemedy: setRepoRemedy, remedyLabelOf: remedyLabelOf,'
   + ' normalizeSettings: normalizeSettings, toggleDialogNetKey: toggleDialogNetKey,'
   + ' savePluginConfig: savePluginConfig,'
@@ -207,6 +208,26 @@ console.log('=== 1b. 项目级补救方式（repoRemedyOf / setRepoRemedy，clie
     && pure.setRepoRemedy('', 'merge') === '')
   ok('补救方式的人话名一份：merge=合并拉取 / rebase=变基拉取',
     pure.remedyLabelOf('merge') === '合并拉取' && pure.remedyLabelOf('rebase') === '变基拉取')
+
+  /* 补救那一步的请求体（remedyPullPayloadOf，面板 / 卡片 / 芯片三处共用一份）：
+     选了什么就发什么；只有「跟随全局」两个实参都不带 —— 全局 pullRebase 由宿主说
+     了算，客户端不替它把答案钉死。 */
+  const payloadJson = (repo) => JSON.stringify(pure.remedyPullPayloadOf(repo))
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: true }))
+  pure.setRepoRemedy(REPO, 'merge')
+  ok('请求体：项目补救方式 = 合并拉取 → { merge: true }（一个 rebase 都不带）',
+    payloadJson(REPO) === '{"merge":true}', payloadJson(REPO))
+  pure.setRepoRemedy(REPO, 'rebase')
+  ok('请求体：项目补救方式 = 变基拉取 → { rebase: true }（一个 merge 都不带）',
+    payloadJson(REPO) === '{"rebase":true}', payloadJson(REPO))
+  pure.setRepoRemedy(REPO, '')
+  ok('请求体：跟随全局 → null（两个实参都不带，即使全局 pullRebase 开着）',
+    pure.remedyPullPayloadOf(REPO) === null, payloadJson(REPO))
+  pure.setRepoRemedy(REPO2, 'rebase')
+  ok('请求体按仓库分开：选了 rebase 的那个仓库不会跟着别的仓库走',
+    payloadJson(REPO2) === '{"rebase":true}' && pure.remedyPullPayloadOf(REPO) === null)
+  pure.setRepoRemedy(REPO2, '')
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: false }))
 }
 
 console.log('')
@@ -497,7 +518,9 @@ console.log('=== 5. ↑ 左键端到端：推 → 失败补救 → 再推（只�
     'push=' + String(callsSince(mark, 'git/push').length) + ' pull=' + String(callsSince(mark, 'git/pull').length))
   ok('成功条：推送完成：已推送当前分支', okNoteOf(tree).indexOf('推送完成：已推送当前分支') >= 0, okNoteOf(tree))
 
-  /* 5.2 推失败（非快进）→ 拉一次 → 再推一次成功：成功条带补救方式 */
+  /* 5.2 推失败（非快进）→ 拉一次 → 再推一次成功：成功条带补救方式。
+     全局「pull 用 rebase」故意开着 —— 选「合并拉取」时它一个字都不许改写。 */
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: true }))
   pure.setRepoRemedy(REPO, 'merge')
   let pushCount = 0
   mark = markOf()
@@ -515,6 +538,11 @@ console.log('=== 5. ↑ 左键端到端：推 → 失败补救 → 再推（只�
     JSON.stringify(seq) === '["git/push","git/pull","git/push"]', JSON.stringify(seq))
   ok('补救成功条：推送被远端拒绝（远端有你没有的提交），已合并拉取（git pull）后重新推送成功',
     okNoteOf(tree).indexOf('已合并拉取（git pull）后重新推送成功') >= 0, okNoteOf(tree))
+  const mergePullArgs = callsSince(mark, 'git/pull')[0]
+  ok('项目补救方式 = 合并拉取 → 拉取请求带 merge:true，且不带 rebase（全局 pullRebase 开着也一样）',
+    mergePullArgs != null && mergePullArgs.args != null && mergePullArgs.args.merge === true
+    && mergePullArgs.args.rebase === undefined,
+    JSON.stringify(mergePullArgs == null ? null : mergePullArgs.args))
 
   /* 5.3 第二次推还是失败：不再拉（只补救一轮），错误条 = 第二次的原话 */
   pushCount = 0
@@ -551,8 +579,34 @@ console.log('=== 5. ↑ 左键端到端：推 → 失败补救 → 再推（只�
   ok('项目补救方式 = 变基拉取：拉取请求带 rebase:true（与顶栏 ↷ 同一个参数）',
     pullArgs.length === 1 && pullArgs[0].args != null && pullArgs[0].args.rebase === true,
     JSON.stringify(pullArgs.map((c) => c.args && c.args.rebase)))
+  ok('变基款只带 rebase:true，不带 merge',
+    pullArgs.length === 1 && pullArgs[0].args.merge === undefined,
+    JSON.stringify(pullArgs.map((c) => c.args && c.args.merge)))
   ok('补救成功条是变基款：已变基拉取（git pull --rebase）后重新推送成功',
     okNoteOf(tree).indexOf('已变基拉取（git pull --rebase）后重新推送成功') >= 0, okNoteOf(tree))
+
+  /* 5.5 跟随全局：请求体两个实参都不带，由宿主的 pullRebase 说了算 —— 此刻它开着，
+     所以拉取（在宿主那边）会变基，但客户端不许自己钉一个 rebase:true 上去。 */
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: true }))
+  pure.setRepoRemedy(REPO, '')
+  pushCount = 0
+  mark = markOf()
+  scriptOver['git/push'] = () => {
+    pushCount += 1
+    return Promise.resolve(pushCount === 1 ? rejection : pushOk)
+  }
+  tree = await settle('s-104')
+  toolOf(tree, '↑').props.onClick()
+  await wait(120)
+  tree = await settle('s-104')
+  const globalPullArgs = callsSince(mark, 'git/pull')
+  ok('跟随全局 → 拉取请求 merge / rebase 两个都不带（交给宿主的 pullRebase）',
+    globalPullArgs.length === 1 && globalPullArgs[0].args != null
+    && globalPullArgs[0].args.merge === undefined && globalPullArgs[0].args.rebase === undefined,
+    JSON.stringify(globalPullArgs.map((c) => c.args)))
+  ok('补救成功条跟着全局走：pullRebase 开着 → 变基款',
+    okNoteOf(tree).indexOf('已变基拉取（git pull --rebase）后重新推送成功') >= 0, okNoteOf(tree))
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: false }))
   pure.setRepoRemedy(REPO, '')
 }
 
@@ -753,6 +807,50 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   ok('syncRemedy 是数组 / 字符串这类脏形状 → 洗成空映射',
     readConfig().syncRemedy != null && Object.keys(readConfig().syncRemedy).length === 0,
     JSON.stringify(readConfig().syncRemedy))
+}
+
+console.log('')
+console.log('=== 8. 宿主 git/pull 的 argv：merge 实参压过全局 pullRebase ===')
+{
+  /* 契约是「读者选了什么就按什么跑」：全局 pullRebase 只回答「跟随全局」那一档。
+     这里不看 git 的退出码（这个仓库没有远端，pull 一问就失败），只看 argv 成形是
+     哪一副 —— reply.command 就是 panelMutate 记进「命令」页的那个串。 */
+  const PULLREPO = TOP + '/pullrepo'
+  fs.mkdirSync(PULLREPO, { recursive: true })
+  const init = spawnSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: PULLREPO, env: HENV })
+  ok('准备一个只有 git init 的仓库（没有远端：pull 立刻失败，不碰网络）',
+    init.status === 0 && fs.existsSync(PULLREPO + '/.git'), String(init.stderr))
+  const tailOf = (reply) => {
+    const said = reply != null && reply.command != null ? String(reply.command) : ''
+    const at = said.indexOf(' ')
+    return at < 0 ? '' : said.slice(at + 1)
+  }
+  const pullWith = (extra) => H.call('git/pull')(Object.assign({ sessionId: 's104', sessionCwd: PULLREPO }, extra))
+  const setPullRebase = (on) => H.call('git/config-save')({
+    sessionId: 's104', sessionCwd: TOP, config: { pullRebase: on },
+  })
+
+  await setPullRebase(true)
+  const merged = await pullWith({ merge: true })
+  ok('pullRebase=true + merge:true → argv 就是 pull（全局 rebase 被合并实参压过）',
+    tailOf(merged) === 'pull', tailOf(merged))
+  const both = await pullWith({ merge: true, rebase: true })
+  ok('merge:true 与 rebase:true 同时来 → 仍以 merge 为准（argv = pull）',
+    tailOf(both) === 'pull', tailOf(both))
+  const forcedRebase = await pullWith({ rebase: true })
+  ok('pullRebase=true + rebase:true → pull --rebase（↷ 那条路一字不变）',
+    tailOf(forcedRebase) === 'pull --rebase', tailOf(forcedRebase))
+  const followGlobal = await pullWith(null)
+  ok('pullRebase=true + 两个实参都不带（跟随全局）→ pull --rebase',
+    tailOf(followGlobal) === 'pull --rebase', tailOf(followGlobal))
+
+  await setPullRebase(false)
+  const mergedOff = await pullWith({ merge: true })
+  ok('pullRebase=false + merge:true → pull（关着更不可能变基）',
+    tailOf(mergedOff) === 'pull', tailOf(mergedOff))
+  const followOff = await pullWith({})
+  ok('pullRebase=false + 两个实参都不带（跟随全局）→ pull',
+    tailOf(followOff) === 'pull', tailOf(followOff))
 }
 
 console.log('')

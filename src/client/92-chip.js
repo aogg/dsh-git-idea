@@ -286,8 +286,10 @@
             bumpData()
             return null
           }
-          /* retry-pull：按项目补救方式拉一次，拉成功再推一次。 */
-          const pullPayload = plan.mode === 'rebase' ? { rebase: true } : null
+          /* retry-pull：按项目补救方式拉一次，拉成功再推一次。请求体与面板 / 卡片
+             同一条路（remedyPullPayloadOf）：选合并带 merge:true、选变基带
+             rebase:true、跟随全局两个都不带。 */
+          const pullPayload = remedyPullPayloadOf(repo)
           return pullStep(pullPayload, false).then(function (pulled) {
             if (pulled.stop === 'pick') {
               say('推送被远端拒绝，但这个分支还没有上游',

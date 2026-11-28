@@ -4316,9 +4316,10 @@
               setError(syncRemedyNoneNote(commandDetail(got.reply)))
               return null
             }
-            /* retry-pull：按项目级补救方式拉一次（merge 不带参，rebase 带 rebase:true
-               —— 与顶栏 ↷ 同一个参数，argv 在 Host 成形）。 */
-            const pullPayload = plan.mode === 'rebase' ? { rebase: true } : null
+            /* retry-pull：按项目级补救方式拉一次（merge 带 merge:true，rebase 带
+               rebase:true，跟随全局两个都不带、让 pullRebase 说了算；请求体由
+               remedyPullPayloadOf 一份给出，argv 在 Host 成形）。 */
+            const pullPayload = remedyPullPayloadOf(appliedRepo)
             return runOp('git/pull', pullPayload, 'pull').then(function (pulled) {
               const got2 = pulled == null ? { ok: false, reply: null, stop: '' } : pulled
               if (got2.ok !== true) {
@@ -8227,10 +8228,8 @@
           disabled: appliedRepo.length === 0,
         }, [
           remedyMenuItem('merge', '合并拉取（git pull）',
-            'git pull：拉取并合入当前分支 —— 会造一个合并提交，历史保留分叉'
-            + (plugin.pullRebase === true
-              ? '；注意：全局「pull 用 rebase」此刻是开的，这一档在宿主那边仍会走成 --rebase（宿主只有「强制变基」这一个实参，没有「强制合并」）'
-              : '')),
+            'git pull：拉取并合入当前分支 —— 会造一个合并提交，历史保留分叉；'
+            + '选了这一档就真的跑 git pull，全局「pull 用 rebase」开着也一样（宿主有「强制合并」实参）'),
           remedyMenuItem('rebase', '变基拉取（git pull --rebase）',
             'git pull --rebase：把本地提交重放到远端之后，历史一条直线；冲突时留下 rebase 半成品（面板的继续 / 中止横幅接手）'),
           remedyMenuItem('', '跟随全局设置（现在是' + remedyLabelOf(plugin.pullRebase === true ? 'rebase' : 'merge') + '）',

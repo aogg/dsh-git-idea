@@ -784,8 +784,17 @@ onRpc('git/pull', async function (input) {
   /* 「rebase 更新」的语义（顶部 ↷、分支行右键「变基」的当前分支那条）：更新即变基
      —— input.rebase === true 时无条件 ['pull','--rebase']，把 pullRebase 配置盖过去
      （配置只回答「普通 ↓ 默认哪种形状」，不该能反过来压住按钮明说的要求）。
-     setUpstream 的绑定流程与这个开关无关 —— 先绑后拉的顺序照旧。 */
-  const argv = (input != null && input.rebase === true) || config.pullRebase === true ? ['pull', '--rebase'] : ['pull']
+     「合并拉取」是同一件事的反方向（↑ 右键「自动补救方式 ›」选了「合并拉取」、
+     配置页「项目配置」档的同一个三选一）：input.merge === true 时无条件 ['pull']，
+     pullRebase 开着也不许把读者明说的合并改写成变基 —— 选了什么就真的跑什么，
+     配置只回答「跟随全局」那一档。
+     两个实参都带上时以 merge 为准：读者明说的合并比配置更硬，而 merge 只会出在
+     「我就要合并」那一档上。都不带才轮到 pullRebase。
+     setUpstream 的绑定流程与这两个开关无关 —— 先绑后拉的顺序照旧。 */
+  const mergeOnly = input != null && input.merge === true
+  const argv = mergeOnly === true
+    ? ['pull']
+    : ((input != null && input.rebase === true) || config.pullRebase === true ? ['pull', '--rebase'] : ['pull'])
   /* ── ↓ 右键菜单的两个变体（客户端只说要什么，argv 在这里成形）──
 
      两个变体都只作用于「读者此刻站着的分支」，所以排在分支行右键那条（input.branch

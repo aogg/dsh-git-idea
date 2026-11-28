@@ -725,3 +725,20 @@
     function remedyLabelOf(mode) {
       return mode === 'rebase' ? '变基拉取' : '合并拉取'
     }
+
+    /* 补救里那一步拉取的请求体（面板 ↑ / 弹窗卡片 ↑ / 对话框芯片 ⇅ 三处共用一份）：
+       **仓库自己选的那一档**译成宿主认得的实参 ——
+         · 'merge'  → { merge: true }    宿主一律 ['pull']，全局 pullRebase 开着也不许
+                                       把读者明说的合并改写成变基（80-rpc.js 的 git/pull）；
+         · 'rebase' → { rebase: true }   与顶栏 ↷ 同一个实参；
+         · ''（跟随全局）→ null          一个字节都不带，让宿主的 pullRebase 说了算 ——
+                                       行为与从前完全一致。
+       注意这里读的是 repoRemedyChoiceOf（**自己选的**）而不是 repoRemedyOf（此刻生效
+       的）：后者把「跟随全局恰好是合并」也报成 merge，照它发 merge:true 就等于替读者
+       把全局那一档钉死了 —— 全局以后一改，这一档却再也跟不上。 */
+    function remedyPullPayloadOf(repo) {
+      const choice = repoRemedyChoiceOf(repo)
+      if (choice === 'merge') return { merge: true }
+      if (choice === 'rebase') return { rebase: true }
+      return null
+    }

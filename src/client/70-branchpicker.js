@@ -657,8 +657,10 @@
             if (outcome.reply !== undefined) failure.reply = outcome.reply
             return failure
           }
-          /* ③ 远端有你没有的提交：按项目级补救方式拉一次，拉成功再推一次（只一轮）。 */
-          const pullPayload = picked.mode === 'rebase' ? { rebase: true } : null
+          /* ③ 远端有你没有的提交：按项目级补救方式拉一次，拉成功再推一次（只一轮）。
+             请求体与面板同一条路（remedyPullPayloadOf）：选合并带 merge:true、
+             选变基带 rebase:true、跟随全局两个都不带。 */
+          const pullPayload = remedyPullPayloadOf(props.repo != null ? props.repo : '')
           return pullForRemedy(pullPayload).then(function (pulled) {
             if (pulled.stop === 'pick') {
               const failure = new Error('推送被远端拒绝（远端有你没有的提交），但这个分支还没有上游 —— '
