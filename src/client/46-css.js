@@ -26,6 +26,16 @@
 .dsh-git-chip-switch-on{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
 .dsh-git-chip-switch-on::after{transform:translateX(10px);background:#fff}
 .dsh-git-chip-switch-unknown{opacity:.55}
+/* 芯片里的网络键（⇣ ↓ ↷ ⇅，「放入对话框」放进来的那几颗）：16×14 的小方块，颜色
+   随芯片文字；运行中整只压亮并转圈（字符由 dsh-git-spin 的派生动效转），右键菜单
+   开在它身上的那颗另有底色。 */
+.dsh-git-chip-net{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:14px;border-radius:4px;font-size:11px;line-height:1;opacity:.85;cursor:pointer}
+.dsh-git-chip-net:hover{background:var(--dsw-alias-interactive-bg-hover);opacity:1}
+.dsh-git-chip-net-run{opacity:1;color:var(--dsw-alias-brand-primary)}
+.dsh-git-chip-net-on{background:var(--dsw-alias-interactive-bg-hover);opacity:1}
+/* 芯片里那颗键的右键菜单（光标锚的小浮层）：与面板的 dsh-git-menu 同一套外观，
+   只是挂点不同 —— 它长在芯片里，位置仍是 fixed。 */
+.dsh-git-chip-netmenu{z-index:95}
 .dsh-git-pop{position:absolute;left:8px;right:8px;bottom:100%;margin-bottom:8px;z-index:30;pointer-events:auto;box-sizing:border-box;height:74vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);color:var(--dsw-alias-label-primary);font-size:12px}
 .dsh-git-top{display:flex;align-items:center;gap:8px;row-gap:6px;flex-wrap:wrap;flex:none;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);position:relative}
 .dsh-git-tabs{display:flex;gap:2px;flex:none}

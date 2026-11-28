@@ -549,7 +549,10 @@
             /* 动作自己的收尾（比如「绑定并拉取」成功后把卡内那张远端分支选择收掉）：
                UI 是各自的脸，动作只管通知它成没成。 */
             if (typeof opts.onOk === 'function') opts.onOk()
-            setNote(opts.done != null ? opts.done : label + ' 完成')
+            /* done 可以是函数：这次动作走到哪一步只有它自己知道（卡片 ↑ 的补救成功
+               是另一句话），而 note 得在动作落地后才写。 */
+            setNote(typeof opts.done === 'function' ? opts.done(outcome)
+              : (opts.done != null ? opts.done : label + ' 完成'))
             return
           }
           /* 失败：答复里带着 ok:false 的（命令跑了但 git 拒绝）也要重读一次，
@@ -559,54 +562,133 @@
         })
       }
 
-      /* ── 推送（这张卡里的 ↑）──
+      /* ── 推送（这张卡里的 ↑）= 推送优先 + 失败自动补救（只一轮）──
 
-         一次推送收到两种结果：成了，或者失败了但这条失败是「这个分支还没有上游」
-         —— 后者在面板顶栏 ↑ 那边是能自己走完的一步（设置里开着「自动设上游」时补
-         一次带 -u 的推送）。这里走同一条路，判定**只调用一次那份函数**：
-         pushRetryPlanOf（78-actions.js）就是面板与这张卡共用的唯一一份规则，
-         猜远端的口径（origin 优先 → 唯一远端 → 都不猜）也在那里。
+         PRD `.dsh/tmp/product/顶栏同步按钮/` 第 3 / 9.5 节：与面板顶栏 ↑ 同一套 ——
+         先 git push；推成功就结束；推失败才按 git 的报错分类（remedyPlanOf，78-actions.js）：
 
-         第一问不带 refs：它先只回答「这是不是没有上游那件事」——不是的话，git 的
-         原话直接上屏，一个 refs 都不读。是的话再读一次 refs（猜远端要它）问第二
-         遍，由同一份函数给出补推该带什么；它说别补（多远端没 origin / 设置没开 /
-         游离 HEAD）就把第一次的失败照原样报出来。这一条补读只发生在**推送失败**
-         的场合，第二次问话仍然只有那一份实现，不是第二套判断。 */
+           · 没有上游 → 与今天完全一样：pushRetryPlanOf 决定补不补一次 -u 推送
+             （设置开着且猜得出远端才补，猜不出就把第一次的原话报出来）；
+           · 远端有你没有的提交 → 按**项目级**补救方式（repoRemedyOf）拉一次
+             （pullPlanOf 的上游规则，与 ↓ 那份同一份），拉成功后再推一次；
+           · 认证 / 权限 / 钩子 / 网络 → 不重试，卡上错误行 = git 原话 +「（没有做
+             任何自动补救）」；
+           · 已经补救过 → 不再补救（这里本来就只跑一轮）。
+         卡上没有「放弃第二次推送」以外的出口：拉取失败就说「（这次没有再次推送）」，
+         第二次推送失败就报第二次的原话 —— 与面板那三条文案同一份（78-actions.js）。 */
       const pushOnce = function (payload) {
         return rpc('git/push', request(payload), 'push 失败').then(function () { return null }, function (failure) {
           return failure
         })
       }
+      /* 补救里的那一步拉取：拉成功 → null；进了「选上游」或拉失败 → 一个带
+         stop / 原文的信封（调用点据此说「这次没有再次推送」）。 */
+      const pullOnceForRemedy = function (payload) {
+        return rpc('git/pull', request(payload), 'pull 失败').then(function () {
+          return { ok: true }
+        }, function (failure) {
+          return { ok: false, failure: failure }
+        })
+      }
+      const pullForRemedy = function (payload, alreadyReadRefs) {
+        const row = all.find(function (one) { return one.current === true })
+        const plan = pullPlanOf({
+          payload: payload,
+          hasUpstream: row != null && text(row.upstream).length > 0,
+          workKnown: row != null,
+          refs: null,
+        })
+        if (plan.kind === 'apply') return pullOnceForRemedy(plan.payload)
+        return rpc('git/refs', request(null), '读不到分支列表').then(function (refsData) {
+          const next = pullPlanOf({
+            payload: payload,
+            hasUpstream: row != null && text(row.upstream).length > 0,
+            workKnown: row != null,
+            refs: refsData,
+          })
+          if (next.kind === 'apply') return pullOnceForRemedy(next.payload)
+          /* pick / 仍读不动：卡上有远端分支列表可选，自动这条路就停在这里。 */
+          return { ok: false, stop: next.kind === 'pick' ? 'pick' : 'refs' }
+        }, function () {
+          /* refs 读不动就按老路裸 pull —— git 的拒绝原话照旧上屏。 */
+          return pullOnceForRemedy(payload)
+        })
+      }
+      /* 一次「推送 + 可能的补救」的收尾说哪一句（卡内 note 用）：补救成功时把用了
+         哪种拉取说出来，与面板的成功条同一份文案（syncRemedyDoneNote）。 */
+      let pushDoneNote = '推送完成：已推送当前分支'
       const pushGo = function () {
         return pushOnce(null).then(function (outcome) {
           if (outcome == null) return null
           const said = failureText(outcome)
-          const first = pushRetryPlanOf({
+          const picked = remedyPlanOf({
             message: said,
-            alreadySetUpstream: false,
-            pushSetUpstream: pluginConfig.pushSetUpstream === true,
-            refs: null,
-            currentName: '',
+            mode: repoRemedyOf(props.repo != null ? props.repo : ''),
+            alreadyRemedied: false,
           })
-          if (first.needsUpstream !== true) return outcome
-          return rpc('git/refs', request(null), '读不到分支列表').then(function (refsData) {
-            const current = refsData != null && refsData.ok === true
-              && Array.isArray(refsData.current) && refsData.current.length > 0
-              ? text(refsData.current[0]) : ''
-            const plan = pushRetryPlanOf({
+          /* ① 没有上游：与今天一模一样的一条路（判定只调用 pushRetryPlanOf）。 */
+          if (picked.kind === 'setup-upstream') {
+            const first = pushRetryPlanOf({
               message: said,
               alreadySetUpstream: false,
               pushSetUpstream: pluginConfig.pushSetUpstream === true,
-              refs: refsData,
-              currentName: current,
+              refs: null,
+              currentName: '',
             })
-            if (plan.retry !== true) return outcome
-            return pushOnce(plan.payload)
-          }, function () { return outcome })
+            if (first.needsUpstream !== true) return outcome
+            return rpc('git/refs', request(null), '读不到分支列表').then(function (refsData) {
+              const current = refsData != null && refsData.ok === true
+                && Array.isArray(refsData.current) && refsData.current.length > 0
+                ? text(refsData.current[0]) : ''
+              const plan = pushRetryPlanOf({
+                message: said,
+                alreadySetUpstream: false,
+                pushSetUpstream: pluginConfig.pushSetUpstream === true,
+                refs: refsData,
+                currentName: current,
+              })
+              if (plan.retry !== true) return outcome
+              return pushOnce(plan.payload)
+            }, function () { return outcome })
+          }
+          /* ② 不可自愈 / 已经补救过：不重试。错误行 = git 原话 +（没有做任何自动补救）。 */
+          if (picked.kind !== 'retry-pull') {
+            const failure = new Error(picked.kind === 'none' ? syncRemedyNoneNote(said) : said)
+            if (outcome.reply !== undefined) failure.reply = outcome.reply
+            return failure
+          }
+          /* ③ 远端有你没有的提交：按项目级补救方式拉一次，拉成功再推一次（只一轮）。 */
+          const pullPayload = picked.mode === 'rebase' ? { rebase: true } : null
+          return pullForRemedy(pullPayload).then(function (pulled) {
+            if (pulled.stop === 'pick') {
+              const failure = new Error('推送被远端拒绝（远端有你没有的提交），但这个分支还没有上游 —— '
+                + '先在卡里点 ↓ 选好远端分支并拉取，再按一次 ↑（这次没有再次推送）')
+              if (outcome.reply !== undefined) failure.reply = outcome.reply
+              return failure
+            }
+            if (pulled.ok !== true) {
+              const failure = new Error(syncRemedyPullFailNote(failureText(pulled.failure)))
+              if (pulled.failure != null && pulled.failure.reply !== undefined) failure.reply = pulled.failure.reply
+              return failure
+            }
+            return pushOnce(null).then(function (again) {
+              if (again == null) {
+                pushDoneNote = syncRemedyDoneNote(picked.mode)
+                return null
+              }
+              /* 第二次推送失败：不再补救，只报它的原话。 */
+              return again
+            })
+          })
         })
       }
       const pushAction = function () {
-        runCardSync('push', 'git/push', null, 'push', { go: pushGo })
+        pushDoneNote = '推送完成：已推送当前分支'
+        runCardSync('push', 'git/push', null, 'push', {
+          go: pushGo,
+          /* 成功那一行的文案由这次走到了哪一步决定（补救成功 = 另一句话）。 */
+          done: function () { return pushDoneNote },
+        })
       }
 
       /* ── 拉取（这张卡里的 ↓）──

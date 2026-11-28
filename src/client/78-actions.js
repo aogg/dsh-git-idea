@@ -604,3 +604,124 @@
       }
       return { kind: 'pick', currentName: current, payload: payload }
     }
+
+    /* ── 推送失败之后能不能自愈：一份判定，面板 / 弹窗卡片 / 对话框芯片共用 ──
+
+       输入只有三样：git 的报错文本、项目级补救方式（'merge' | 'rebase'）、
+       这一次是不是已经补救过了。输出四种：'retry-pull' / 'setup-upstream' /
+       'none' / 'already-remedied'。判定只认**报错里 git 自己说的话**，不认退出码
+       （git 的非快进拒绝也是非零退出，和其他失败混在一起）。
+
+       判定次序（与 PRD 第 7 节的骨架一致，另按第 3、12 节的「钩子/认证/权限/网络
+       一律不重试」补了一道前置）：
+         ① 已经补救过 → 不再补救（防循环，推 → 拉 → 推就到头）；
+         ② 没有上游 → setup-upstream，交给既有的 pushRetryPlanOf（不在这里重写
+            「猜哪个远端」）；
+         ③ 「远端有你没有的提交」的强信号 → retry-pull，带上补救方式；
+         ④ 认证 / 权限 / 钩子 / 网络 → none。这一道必须在 ⑤ 之前：git 对**每一种**
+            推送失败都会补一句 "error: failed to push some refs to …"，拿它当依据的
+            话，一个 pre-receive 钩子拒收也会被当成「拉一下就能过」，白跑一趟拉取；
+         ⑤ 弱信号（只有 "failed to push some refs"，没有上面的强信号）→ 仍按
+            retry-pull 处理：它是骨架里列出的判定依据，单独出现时多半就是被拒。 */
+    function remedyPlanOf(spec) {
+      const said = text(spec != null ? spec.message : '').toLowerCase()
+      if (spec != null && spec.alreadyRemedied === true) return { kind: 'already-remedied' }
+      /* 没有上游：交给既有 pushRetryPlanOf，不在这里重写「猜哪个远端」。 */
+      if (said.indexOf('upstream') >= 0 && (said.indexOf('no upstream') >= 0
+        || said.indexOf('has no upstream') >= 0 || said.indexOf('set-upstream') >= 0)) {
+        return { kind: 'setup-upstream' }
+      }
+      /* 非快进 / 被拒 / 远端更新：这几种都是「远端有你没有的提交」，拉一次就有机会推上去。 */
+      const rejected = said.indexOf('non-fast-forward') >= 0 || said.indexOf('fetch first') >= 0
+        || said.indexOf('[rejected]') >= 0 || said.indexOf('updates were rejected') >= 0
+        || said.indexOf('remote contains work') >= 0
+      if (rejected === true) {
+        return { kind: 'retry-pull', mode: spec != null && spec.mode === 'rebase' ? 'rebase' : 'merge' }
+      }
+      /* 不可自愈的那几类：git 的原话各有一种说法，任何一种出现都说明「再拉一次也
+         过不去」—— 认证（Authentication failed / could not read from remote）、
+         权限（Permission denied / permission to … denied / access denied）、钩子
+         （pre-receive hook declined / hook declined）、网络（Could not resolve
+         host / Connection timed out / Connection refused / Network is unreachable /
+         unable to access / RPC failed）。 */
+      const fatal = ['authentication failed', 'could not read from remote', 'permission denied',
+        'permission to', 'access denied', 'not have permission', 'hook declined',
+        'could not resolve host', 'connection timed out', 'connection refused',
+        'network is unreachable', 'unable to access', 'rpc failed', 'remote end hung up']
+      for (let i = 0; i < fatal.length; i += 1) {
+        if (said.indexOf(fatal[i]) >= 0) return { kind: 'none' }
+      }
+      /* 弱信号：git 给每次推送失败都补的那一句。走到这里说明上面两类都没命中，
+         它就是骨架里列出的那一格依据。 */
+      if (said.indexOf('failed to push some refs') >= 0) {
+        return { kind: 'retry-pull', mode: spec != null && spec.mode === 'rebase' ? 'rebase' : 'merge' }
+      }
+      return { kind: 'none' }
+    }
+
+    /* ── 补救成功/失败各说哪一句（三处共用，不现场编文案）──
+
+       补救成功：把「远端有你没有的提交」这件事与用了哪种拉取都说出来 —— 读者按的
+       是一颗「推送」键，结果却跑了一条拉取，这句话就是那条命令的交代。 */
+    function syncRemedyDoneNote(mode) {
+      const pulled = mode === 'rebase' ? '变基拉取（git pull --rebase）' : '合并拉取（git pull）'
+      return '推送被远端拒绝（远端有你没有的提交），已' + pulled + '后重新推送成功'
+    }
+
+    /* 不可自愈的那一句：git 的原话照旧，后面注明这次一次自动动作都没做。 */
+    function syncRemedyNoneNote(message) {
+      const said = text(message).replace(/\s+$/, '')
+      return (said.length > 0 ? said : '推送失败') + '（没有做任何自动补救）'
+    }
+
+    /* 拉取那一步没成：拉取的原话照旧，注明这次没有再次推送。 */
+    function syncRemedyPullFailNote(message) {
+      const said = text(message).replace(/\s+$/, '')
+      return (said.length > 0 ? said : '拉取失败') + '（这次没有再次推送）'
+    }
+
+    /* ── 项目级补救方式（一仓一份，存在插件配置 syncRemedy 里）──
+
+       repoRemedyOf 是**此刻生效**的那一种：这个仓库选过就按它，没选过跟随全局
+       pullRebase。面板的 ↑、右键子菜单的勾、配置页那三选一说的都是这一份 ——
+       两处读写同一个键，配置页勾完右键里立刻就是同一个答案。 */
+    function repoRemedyOf(repo) {
+      const key = text(repo)
+      const map = pluginConfig.syncRemedy != null && typeof pluginConfig.syncRemedy === 'object'
+        && !Array.isArray(pluginConfig.syncRemedy) ? pluginConfig.syncRemedy : {}
+      const stored = key.length > 0 ? map[key] : undefined
+      if (stored === 'merge' || stored === 'rebase') return stored
+      return pluginConfig.pullRebase === true ? 'rebase' : 'merge'
+    }
+
+    /* 这个仓库**自己选的**那一种：'' = 没选过（跟随全局）。配置页那三个单选与右键
+       子菜单的勾靠它区分「选了合并」与「跟随全局（现在恰好是合并）」。 */
+    function repoRemedyChoiceOf(repo) {
+      const key = text(repo)
+      if (key.length === 0) return ''
+      const map = pluginConfig.syncRemedy != null && typeof pluginConfig.syncRemedy === 'object'
+        && !Array.isArray(pluginConfig.syncRemedy) ? pluginConfig.syncRemedy : {}
+      const stored = map[key]
+      return stored === 'merge' || stored === 'rebase' ? stored : ''
+    }
+
+    /* 改一个仓库的补救方式：'merge' / 'rebase' 写进 syncRemedy[repo]；'' （跟随全局）
+       = 把这个键删掉（配置里没有这一格 = 跟随全局，与 drafts 的清空同一条落法）。
+       整份配置一次保存走 savePluginConfig（400ms 防抖、写 dsh-git-idea.json），
+       与配置页其余项同一条路；返回写进去的那一格，调用点据此说成功条。 */
+    function setRepoRemedy(repo, mode) {
+      const key = text(repo)
+      if (key.length === 0) return ''
+      const next = Object.assign({}, pluginConfig.syncRemedy != null && typeof pluginConfig.syncRemedy === 'object'
+        && !Array.isArray(pluginConfig.syncRemedy) ? pluginConfig.syncRemedy : {})
+      const clean = mode === 'merge' || mode === 'rebase' ? mode : ''
+      if (clean.length === 0) delete next[key]
+      else next[key] = clean
+      savePluginConfig(Object.assign({}, pluginConfig, { syncRemedy: next }))
+      return clean
+    }
+
+    /* 补救方式的人话名（成功条、右键菜单子项、配置页那三选一共用一份）。 */
+    function remedyLabelOf(mode) {
+      return mode === 'rebase' ? '变基拉取' : '合并拉取'
+    }

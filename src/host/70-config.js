@@ -66,6 +66,12 @@ function normalizeConfig(raw) {
        工作区，草稿还是同一份；客户端 20-prefs.js 那份整配置归一化也照 repos 的
        先例原样搬运它，设置页一次整份保存不至于把草稿抹掉。 */
     drafts: {},
+    /* 推送被拒时自动补救用哪种拉取：仓库根路径 → 'merge' | 'rebase'（下面的
+       normalizeSyncRemedy）。缺这一格 = 跟随全局 pullRebase。与 drafts 同一形状、
+       同一套清洗、同一个上限：它也是「这个项目的事实」（这个仓库的历史该怎么合），
+       换浏览器、换机器都该还在。写入口复用既有的 `git/config-save` 整份写，不单开
+       一条 RPC —— 理由写在 normalizeSyncRemedy 上面那段。 */
+    syncRemedy: {},
     /* worktree → 主目录（65-worktree.js 的 saveWorktreeMain 写，wtMainSnapshot 读）。
        键是链接工作区（worktree/子模块这类 .git 是文件的目录）的绝对路径，值是它
        指向的主仓库绝对路径。跟 repos 同一个理由：它描述的是「这个项目的这个
@@ -146,6 +152,9 @@ function normalizeConfig(raw) {
   out.hiddenRepos = normalizeRepoMap(raw.hiddenRepos)
   out.quickCommands = normalizeQuickCommands(raw.quickCommands)
   out.drafts = normalizeDrafts(raw.drafts)
+  /* syncRemedy 与 drafts 同一个函数家族（键是仓库根的绝对路径、条数同一个上限），
+     区别只在值是一枚枚举而不是一段文本 —— 见 normalizeSyncRemedy。 */
+  out.syncRemedy = normalizeSyncRemedy(raw.syncRemedy)
   out.worktreeMains = normalizeWorktreeMains(raw.worktreeMains)
   /* worktreeMainsMeta 与本体同一条路进出（65-worktree.js 的自动记录与手动维护
      都在同一份 writeConfigFile 里带上它），归一化也跟着同一处。 */
@@ -611,6 +620,39 @@ function normalizeDrafts(raw) {
     if (!isStr(value)) continue
     const clean = value.slice(0, DRAFT_LEN_MAX)
     if (clean.trim().length === 0) continue
+    out[key] = clean
+    kept += 1
+  }
+  return out
+}
+
+/* ── 推送被拒时的自动补救方式：仓库根路径 → 'merge' | 'rebase' ──
+
+   与 drafts 同一形状（仓库根的绝对路径做键）、同一套路径口径（isStoredPath：
+   本地以 / 开头，ssh:// 工作区的仓库是 ssh://<alias>/<绝对路径>）、同一个条数上限
+   （DRAFT_REPOS_MAX：读者点不出一百个不同的仓库）。区别只有两处：值只认 'merge'
+   与 'rebase' 两个词（别的拼法整条丢掉 —— 一个读不懂的值最坏的结果是「跟随全局」，
+   不该是「悄悄按合并来」）；键不做 trim 改写（键必须与仓库根逐字相等，改写过就
+   命中不了，那比丢掉更坏）。
+
+   写入口复用 `git/config-save` 整份写，不单开一条 RPC：drafts 需要单开，是因为它
+   按输入框按键触发、整份写会把同时打开的别的配置改动抹掉；补救方式是点一下就定的
+   一次性选择，与配置页那三选一同一条路（它们本来就是同一份值），照 traces /
+   quickCommands 的先例走整份写即可 —— 少一条 RPC 就少一处要维护的读写口径。 */
+const SYNC_REMEDY_MODES = ['merge', 'rebase']
+
+function normalizeSyncRemedy(raw) {
+  const out = {}
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  let kept = 0
+  for (const key in raw) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
+    if (kept >= DRAFT_REPOS_MAX) break
+    if (key.length === 0 || key.length > DRAFT_KEY_MAX || isStoredPath(key) !== true) continue
+    const mode = raw[key]
+    if (!isStr(mode)) continue
+    const clean = mode.trim().toLowerCase()
+    if (SYNC_REMEDY_MODES.indexOf(clean) < 0) continue
     out[key] = clean
     kept += 1
   }

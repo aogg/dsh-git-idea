@@ -897,6 +897,40 @@
                 }),
                 h('span', null, '鼠标停在输入框旁的 Git 按钮上，弹出分支切换卡片（点一下就切）'))),
 
+            /* 「对话框里的网络键」（PRD 第 6/7 节）：与顶栏四个网络键右键菜单里的
+               「放入对话框」是同一份状态（dialogNetKeys），只写在这个浏览器里。
+               勾上 → 那颗键以一颗小键的形式长到输入框分支名的左边；次序固定为
+               fetch → pull → rebase → push，与勾选先后无关。 */
+            h('div', { className: 'dsh-git-set-row' },
+              h('span', { className: 'dsh-git-set-label' }, '对话框里的网络键'),
+              h('span', { className: 'dsh-git-set-hint' },
+                '与顶栏四个网络键右键菜单里的「放入对话框」是同一份状态；只写在这个浏览器里')),
+            h('div', { className: 'dsh-git-set-row' },
+              h('label', { className: 'dsh-git-set-check' },
+                h('input', {
+                  type: 'checkbox', checked: (draft.dialogNetKeys || []).indexOf('fetch') >= 0,
+                  onChange: function () { toggleDialogNetKey('fetch') },
+                }),
+                h('span', null, '取回 ⇣')),
+              h('label', { className: 'dsh-git-set-check' },
+                h('input', {
+                  type: 'checkbox', checked: (draft.dialogNetKeys || []).indexOf('pull') >= 0,
+                  onChange: function () { toggleDialogNetKey('pull') },
+                }),
+                h('span', null, '拉取 ↓')),
+              h('label', { className: 'dsh-git-set-check' },
+                h('input', {
+                  type: 'checkbox', checked: (draft.dialogNetKeys || []).indexOf('rebase') >= 0,
+                  onChange: function () { toggleDialogNetKey('rebase') },
+                }),
+                h('span', null, '变基 ↷')),
+              h('label', { className: 'dsh-git-set-check' },
+                h('input', {
+                  type: 'checkbox', checked: (draft.dialogNetKeys || []).indexOf('push') >= 0,
+                  onChange: function () { toggleDialogNetKey('push') },
+                }),
+                h('span', null, '同步 ⇅'))),
+
             h('div', { className: 'dsh-git-set-row' },
               h('span', { className: 'dsh-git-set-label' }, '面板尺寸'),
               h('span', { className: 'dsh-git-set-hint' },

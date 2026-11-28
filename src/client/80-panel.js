@@ -2510,6 +2510,40 @@
               lineSelect('core.autocrlf', autocrlf, ['true', 'false', 'input'], '检出时把 LF 转 CRLF、提交时转回 LF（input 只在提交时转 LF，false 什么都不转）'),
               lineSelect('core.safecrlf', safecrlf, ['true', 'false', 'warn'], '换行转换不可逆（会丢字）时的把关开关：true 让 git 拒绝这次操作、warn 只警告照做、false 不把关'),
 
+              /* ── 推送被拒时的自动补救（PRD 4.3：与 ↑ 右键「自动补救方式 ›」同一份）──
+
+                 值就是插件配置的 syncRemedy[仓库根路径]，一仓一份、换浏览器换机器都
+                 还在；「跟随全局」= 删掉这一格，由「全局配置 → 远程同步」的 pullRebase
+                 说了算。两处读写同一个键（78-actions.js 的 setRepoRemedy / repoRemedyOf），
+                 所以右键里选完，这里立刻就是同一个答案。
+
+                 刻意只是**一小行**（不另开一个组）：这个三选一是「换个拉法」那一类，
+                 与上面的换行符两条同属「只写这个仓库的键」，再起一个组头只会让人以为
+                 多了一块新东西。 */
+              h('div', { className: 'dsh-git-set-row' },
+                h('span', { className: 'dsh-git-set-label' }, '推送被拒时的自动补救'),
+                h('select', {
+                  className: 'dsh-git-set-select',
+                  value: repoRemedyChoiceOf(targetRepo),
+                  title: '合并拉取 = git pull（造合并提交）；变基拉取 = git pull --rebase（历史一条直线）；跟随全局 = 由「全局配置 → 远程同步」的 pullRebase 决定',
+                  disabled: targetRepo.length === 0,
+                  onChange: function (event) {
+                    const mode = event.target.value === 'merge' || event.target.value === 'rebase' ? event.target.value : ''
+                    setRepoRemedy(targetRepo, mode)
+                    setNote(mode.length > 0
+                      ? '这个仓库的自动补救方式：' + remedyLabelOf(mode)
+                      : '这个仓库的自动补救方式：跟随全局设置（现在是' + remedyLabelOf(repoRemedyOf(targetRepo)) + '）')
+                  },
+                }, [
+                  h('option', { key: 'global', value: '' },
+                    '跟随全局（现在是' + remedyLabelOf(plugin.pullRebase === true ? 'rebase' : 'merge') + '）'),
+                  h('option', { key: 'merge', value: 'merge' }, '合并拉取（git pull）'),
+                  h('option', { key: 'rebase', value: 'rebase' }, '变基拉取（git pull --rebase）'),
+                ])),
+              h('div', { className: 'dsh-git-set-row dsh-git-set-hint' },
+                '顶栏 ↑ 推送被远端拒绝（远端有你没有的提交）时，自动用哪种方式拉取后再推一次（只补救一轮）；'
+                + '与 ↑ 右键「自动补救方式 ›」是同一份。认证、权限、钩子、网络不补救。'),
+
               /* 「worktree 主目录」：又一个下级组，编辑目标是链接工作区（worktree /
                  子模块）时才出现 —— wtGroupNode 自己认 kind，普通仓库/bare 整组不画。
                  原样整块挪进左列，与提交身份/换行符同列（46-css.js 里它的 flush
@@ -4085,7 +4119,14 @@
       /* 第三参 syncKey 是同步组的键（'fetch'/'pull'/'push'）：头部四键点击进来的路
          不抬面板级 busy（那件事只有那一个键在跑，syncRunning 各记各的就够，其余 UI
          照常可交互），promise 要返回去 —— runSync 的串行链靠它等这次动作落地。没传
-         键的既有调用方（右键菜单、选择层、sequencer）一字不变，仍用全局 busy。 */
+         键的既有调用方（右键菜单、选择层、sequencer）一字不变，仍用全局 busy。
+
+         返回值是**判决** `{ok, reply, stop}`（既有调用方一个都不读它，行为不变；
+         ↑ 左键的「推 → 失败补救 → 再推」读它决定下一步）：
+           · ok:true → reply 是那条命令的答复；
+           · ok:false → reply 是失败答复（git 的原话在 commandDetail 里），stop 说明
+             是不是停在了「选上游」这一层：'pick' = 打开了远端分支选择层，一条命令
+             都没发出去。 */
       const runOpApply = function (method, payload, syncKey) {
         const ownRun = syncKey != null && syncKey !== ''
         if (ownRun !== true) {
@@ -4129,6 +4170,8 @@
              发请求前就 arm。 */
           if (method === 'git/fetch') armBranchFetchBaseline(appliedRepo)
           bump()
+          /* 判决：这条命令自己的答复交回去（↑ 左键的补救流程读它判成没成）。 */
+          return { ok: true, reply: reply, stop: '' }
         }, function (failure) {
           if (ownRun !== true) setBusy(false)
           if (method === 'git/pull' && payload != null && payload.setUpstream != null) {
@@ -4137,7 +4180,11 @@
                "the requested upstream branch 'x/y' does not exist"）：回落到选择层
                让读者挑一个真的在的，不把这句裸着甩出来。其余失败（绑定成功而 pull
                撞上冲突等）把层关掉 —— upstream 已经留着，错误条要看得见。 */
-            if (said.indexOf('does not exist') >= 0) { setPullPick({}); bump(); return }
+            if (said.indexOf('does not exist') >= 0) {
+              setPullPick({})
+              bump()
+              return { ok: false, reply: failure.reply, stop: 'pick' }
+            }
             setPullPick(null)
           }
           setError(failureText(failure))
@@ -4163,6 +4210,7 @@
             if (plan.needsUpstream === true) setNeedsUpstream(true)
           }
           bump()
+          return { ok: false, reply: failure.reply, stop: '' }
         })
       }
 
@@ -4182,21 +4230,23 @@
           workKnown: work != null && work.ok === true && work.detached !== true,
           refs: refsData,
         })
-        if (plan.kind === 'apply') { runOpApply('git/pull', plan.payload, syncKey); return }
+        if (plan.kind === 'apply') return runOpApply('git/pull', plan.payload, syncKey)
         if (plan.kind === 'read-refs' && alreadyReadRefs !== true) {
           /* 补读一次 refs 再进来。第二次仍旧读不动就直接拉 —— 没有这道闸，一份
              永远读不动的 refs 会变成一条原地打转的补读循环（gp51 的 ok:false 那条
              用例就是这么把它逼出来的）。 */
-          callHost('git/refs', base(appliedRepo)).then(function (data) {
+          return callHost('git/refs', base(appliedRepo)).then(function (data) {
             setRefs(data)
-            decidePull(data, payload, syncKey, true)
+            /* 补读之后仍旧走判断：判决一路传回去（↑ 左键的补救流程要它）。 */
+            return decidePull(data, payload, syncKey, true)
           }, function () {
-            runOpApply('git/pull', payload, syncKey)
+            return runOpApply('git/pull', payload, syncKey)
           })
-          return
         }
-        if (plan.kind === 'read-refs') { runOpApply('git/pull', payload, syncKey); return }
+        if (plan.kind === 'read-refs') return runOpApply('git/pull', payload, syncKey)
+        /* pick：一条命令都没发，同步就此停下（调用方据此说「先选好远端分支并拉取」）。 */
         setPullPick({})
+        return { ok: false, reply: null, stop: 'pick' }
       }
 
       const runOp = function (method, payload, syncKey) {
@@ -4213,12 +4263,86 @@
           return callHost('git/refs', base(appliedRepo)).then(function (data) {
             setRefs(data)
             /* 刚读过一次：再读不动就直接拉（alreadyReadRefs 挡住第二次补读）。 */
-            decidePull(data, payload, syncKey, true)
+            return decidePull(data, payload, syncKey, true)
           }, function () {
-            runOpApply(method, payload, syncKey)
+            return runOpApply(method, payload, syncKey)
           })
         }
         return decidePull(refs, payload, syncKey)
+      }
+
+      /* ── ↑ 左键 = 推送优先 + 失败自动补救（只一轮）──
+
+         PRD（`.dsh/tmp/product/顶栏同步按钮/PRD.md`）第 3 节：先 git push，推成功就
+         结束；推失败才看 git 的报错，按 remedyPlanOf 分类：
+
+           · retry-pull    ← 远端有你没有的提交（非快进 / [rejected] / fetch first /
+                             remote contains work）。按**项目级补救方式**拉取一次
+                             （merge → git pull，rebase → git pull --rebase），拉成功
+                             后再 push 一次。第二推仍是普通 push，绝不 --force。
+           · setup-upstream ← 没有上游：这一支在 runOpApply 的 push 失败回调里已经
+                             走完了（pushRetryPlanOf：设置开着就补一次 -u 推送，没开
+                             就立右栏横幅），这里不重复做，也不再往错误条上补话。
+           · none          ← 认证 / 权限 / 钩子 / 网络：一次都不重试，错误条 = git 的
+                             原话 + 「（没有做任何自动补救）」。
+           · already-remedied ← 这一轮已经补救过：不再补救（防循环）。
+
+         **只做一轮**：推 → 拉 → 推，到此为止。第二次推还是失败就直接报错，不再拉、
+         不再推 —— 自动的事必须有界。
+
+         拉取那一步不新写规则：走既有的 runOp（里面有 pullPlanOf 的上游兜底），所以
+         「分支还没有上游」时会进上游选择层 —— 同步就此停下，告诉读者先选好远端分支
+         并拉取，再按一次。 */
+      const runPushThenRemedy = function () {
+        return runSync('push', function () {
+          return runOp('git/push', null, 'push').then(function (first) {
+            const got = first == null ? { ok: false, reply: null, stop: '' } : first
+            if (got.ok === true) {
+              setOkNote('推送完成：已推送当前分支')
+              return null
+            }
+            const plan = remedyPlanOf({
+              message: commandDetail(got.reply),
+              mode: repoRemedyOf(appliedRepo),
+              alreadyRemedied: false,
+            })
+            if (plan.kind === 'setup-upstream') {
+              /* 已在 push 的失败回调里走完（-u 补推或「需要上游」横幅），这里不再
+                 动作、也不往错误条上补「没有补救」—— 那句是给不可自愈的错说的。 */
+              return null
+            }
+            if (plan.kind === 'already-remedied') return null
+            if (plan.kind === 'none') {
+              setError(syncRemedyNoneNote(commandDetail(got.reply)))
+              return null
+            }
+            /* retry-pull：按项目级补救方式拉一次（merge 不带参，rebase 带 rebase:true
+               —— 与顶栏 ↷ 同一个参数，argv 在 Host 成形）。 */
+            const pullPayload = plan.mode === 'rebase' ? { rebase: true } : null
+            return runOp('git/pull', pullPayload, 'pull').then(function (pulled) {
+              const got2 = pulled == null ? { ok: false, reply: null, stop: '' } : pulled
+              if (got2.ok !== true) {
+                if (got2.stop === 'pick') {
+                  setError('推送被远端拒绝（远端有你没有的提交），但这个分支还没有上游 —— '
+                    + '先在下方选好远端分支并拉取，再按一次 ↑（这次没有再次推送）')
+                  return null
+                }
+                setError(syncRemedyPullFailNote(commandDetail(got2.reply)))
+                return null
+              }
+              return runOp('git/push', null, 'push').then(function (second) {
+                const got3 = second == null ? { ok: false, reply: null, stop: '' } : second
+                if (got3.ok === true) {
+                  setOkNote(syncRemedyDoneNote(plan.mode))
+                  return null
+                }
+                /* 第二推失败：不再补救，只报 git 的原话。 */
+                setError(commandDetail(got3.reply) || '推送失败')
+                return null
+              })
+            })
+          })
+        })
       }
 
       const startDrag = function (axis) {
@@ -6458,21 +6582,38 @@
             的 git/pull 同一条路（syncKey 沿用 'pull' 的先例：不抬面板级 busy，只是
             「这个动作自己在跑」的过路标记），所以没有上游时与 ↓ 一样进上游选择层，
             而不是甩一句 git 的天书。badge 不加 —— 领先/落后的数字是 ↓↑ 的事，这个
-            键的语义说在 title 里。 */
+            键的语义说在 title 里。右键本单新开（ctxRebaseItems）：第一项与左键同路，
+            最后一项是「放入对话框」—— 四个网络键里它是唯一一个原先没有右键菜单的。 */
         tool('rebase', '↷', 'rebase 更新：先 fetch 再把当前分支变基到上游（git pull --rebase，无视 pull.rebase 配置）',
           function () { runSync('rebase', function () { return runOp('git/pull', { rebase: true }, 'pull') }) },
-          { disabled: !repoOk || syncRunningKey('rebase'), running: syncRunningKey('rebase') }),
-        /* ↑ 单击 = 直接推当前分支（git push，推哪、跟谁由分支自己的 upstream 与
-            git 的 push.default 说了算），确认框不再是左键的第一站 —— 想先看一眼
-            将推哪些提交的，右键选「显示待推送列表」。detached（游离 HEAD）没有
-            分支名可确认，照旧直接推，git 自己的原话（You are not currently on a
-            branch）上错误条 —— 与旧路同一句。runSync 照旧：转圈、再点保护、失败
-            上错误条（runOp 的 syncKey 路），强推只是多带 force:true。右键在光标处
-            弹 kind='push' 的上下文菜单（ctxPushItems），与提交/分支行共用同一块
-            ContextMenu 浮层 —— 光标锚定、点外/Esc/滚动/resize 关闭全是白拿的。 */
-        tool('push', '↑', 'push：推送当前分支（右键：直接推送 / 强制推送 / 显示待推送列表）', function () {
-          runSync('push', function () { return runOp('git/push', null, 'push') })
-        },
+          { disabled: !repoOk || syncRunningKey('rebase'), running: syncRunningKey('rebase'),
+            /* ↷ 的右键（ctxRebaseItems）：本单新开。第一项与左键同路（变基更新），
+               最后一项是「放入对话框」—— 四个网络键里它是唯一一个原先没有右键菜单
+               的，读者想把它放进对话框，得有一条能开菜单的路。 */
+            onContextMenu: function (event) {
+              event.preventDefault()
+              event.stopPropagation()
+              if (repoOk !== true) return
+              setCtxMenu({
+                kind: 'rebase',
+                x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
+                y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
+              })
+            } }),
+        /* ↑ 单击 = 推送优先 + 失败自动补救（PRD `.dsh/tmp/product/顶栏同步按钮/`）：
+           先 git push；推成功就结束（成功条「推送完成：已推送当前分支」）；推失败才
+           看 git 的原话 —— 「远端有你没有的提交」就按**项目级**补救方式拉一次
+           （右键「自动补救方式 ›」里选，一仓一份），拉成功后再推一次；只补救一轮，
+           第二次还失败就直接报错。「没有上游」走既有的自动设上游补推 / 右栏横幅；
+           认证、权限、钩子、网络一次都不重试，错误条写 git 的原话 +「（没有做任何
+           自动补救）」。detached（游离 HEAD）没有分支名可确认，照旧直接推，git 自己
+           的原话（You are not currently on a branch）上错误条。runSync 照旧：转圈、
+           再点保护。右键在光标处弹 kind='push' 的上下文菜单（ctxPushItems），与提交/
+           分支行共用同一块 ContextMenu 浮层 —— 光标锚定、点外/Esc/滚动/resize 关闭
+           全是白拿的。 */
+        tool('push', '↑', 'push：推送当前分支；被远端拒绝（远端有你没有的提交）时按项目补救方式拉取后再推一次（只补救一轮）；'
+          + '认证 / 权限 / 钩子 / 网络不重试（右键：只推送（失败不补救） / 强制推送 / 显示待推送列表 / 自动补救方式 › / 放入对话框）',
+          function () { runPushThenRemedy() },
           { disabled: !repoOk || syncRunningKey('push'), running: syncRunningKey('push'), badge: ahead,
             onContextMenu: function (event) {
               /* 拦掉浏览器自带菜单的规矩与提交行/分支行同一条（preventDefault +
@@ -7983,17 +8124,73 @@
          currentName 是空串，确认框列不出「哪个分支的哪些提交」，这一项置灰并把
          原因写在 title 里。禁用条件与 ↑ 按钮自己对齐（repoOk / 正在推）。 */
       const pushSyncGuard = !repoOk || syncRunningKey('push')
+
+      /* ── 「放入对话框」（四个网络键的右键菜单最后一项）──
+
+         放进去的账是本浏览器偏好 dialogNetKeys（20-prefs.js）：放进去的键画在对话
+         输入框那颗分支芯片里、分支名的左边（92-chip.js）。同一项在四张菜单里都排
+         最后，文案随「此刻在不在里面」在「放入对话框 / 从对话框移出」之间切换 ——
+         可逆，所以不置红、不用两段式确认。 */
+      const ctxDialogItem = function (spec) {
+        const glyph = spec.glyph
+        const has = inDialogNetKeys(spec.key)
+        return h('button', {
+          key: 'dlg-' + spec.key, type: 'button', className: 'dsh-git-menu-item',
+          title: has
+            ? '把「' + spec.name + ' ' + glyph + '」这颗键从对话框（输入框那颗分支芯片）里拿掉'
+            : '把「' + spec.name + ' ' + glyph + '」这颗键放进对话框 —— 它会以一颗小键的形式长在输入框分支名的左边'
+              + '（只记在这个浏览器里，换浏览器各管各的）',
+          onClick: function (event) {
+            stopEvent(event)
+            setCtxMenu(null)
+            toggleDialogNetKey(spec.key)
+          },
+        }, has ? '从对话框移出' : '放入对话框')
+      }
+
+      /* ── ↑ 右键里的「自动补救方式 ›」子菜单（项目级永久配置）──
+
+         值与配置页「项目配置 → 推送被拒时的自动补救」是同一个键（syncRemedy，
+         一仓一份存进插件配置 dsh-git-idea.json，见 78-actions.js 的 setRepoRemedy /
+         repoRemedyOf）：点一下就生效并永久保存，不需要确认框（可逆）。父项把当前值
+         写在标签里（「自动补救方式：合并拉取 ›」），免得再点进去才知道现在是哪种。 */
+      const remedyChoice = repoRemedyChoiceOf(appliedRepo)
+      const remedyNow = repoRemedyOf(appliedRepo)
+      const remedySubLabel = '自动补救方式：' + (remedyChoice.length > 0
+        ? remedyLabelOf(remedyChoice)
+        : '跟随全局（' + remedyLabelOf(remedyNow) + '）')
+      const saveRemedyMode = function (mode) {
+        const wrote = setRepoRemedy(appliedRepo, mode)
+        if (wrote.length > 0) {
+          setOkNote('这个仓库的自动补救方式：' + remedyLabelOf(wrote))
+          return
+        }
+        setOkNote('这个仓库的自动补救方式：跟随全局设置（现在是' + remedyLabelOf(repoRemedyOf(appliedRepo)) + '）')
+      }
+      const remedyMenuItem = function (mode, label, title) {
+        const on = remedyChoice === mode
+        return h('button', {
+          key: 'remedy:' + (mode.length === 0 ? 'global' : mode), type: 'button',
+          className: 'dsh-git-menu-item',
+          title: title,
+          onClick: function (event) {
+            stopEvent(event)
+            setCtxMenu(null)
+            saveRemedyMode(mode)
+          },
+        }, (on ? '✓ ' : '') + label)
+      }
       const ctxPushItems = ctxMenu === null || ctxMenu.kind !== 'push' ? [] : [
         h('button', {
           key: 'direct', type: 'button', className: 'dsh-git-menu-item',
-          title: 'git push：推送当前分支（与左键单击同一条路）',
+          title: 'git push：只推一次，失败不自动补救 —— 这是左键从前的行为，留着当退路',
           disabled: pushSyncGuard,
           onClick: function (event) {
             stopEvent(event)
             setCtxMenu(null)
             runSync('push', function () { return runOp('git/push', null, 'push') })
           },
-        }, '直接推送'),
+        }, '只推送（失败不补救）'),
         h('button', {
           key: 'force', type: 'button', className: 'dsh-git-menu-item',
           title: 'git push --force-with-lease：覆盖远端，但远端在本地不知情时又被人推过就拒绝 —— 比裸 --force 诚实',
@@ -8021,6 +8218,25 @@
             })
           },
         }, '显示待推送列表'),
+        /* 自动补救方式：三种，当前值带勾（✓）。「跟随全局设置」= 把这个仓库的这一格
+           从配置里删掉，答案是插件配置里的 pullRebase（与 ↓ 走的是同一份）。 */
+        h(MenuSub, {
+          key: 'remedy', label: remedySubLabel,
+          title: '推送被远端拒绝（远端有你没有的提交）时自动用哪种方式拉取 —— 按仓库记，永久保存；'
+            + '缺这一格时跟随全局「远程同步」组的 pullRebase',
+          disabled: appliedRepo.length === 0,
+        }, [
+          remedyMenuItem('merge', '合并拉取（git pull）',
+            'git pull：拉取并合入当前分支 —— 会造一个合并提交，历史保留分叉'
+            + (plugin.pullRebase === true
+              ? '；注意：全局「pull 用 rebase」此刻是开的，这一档在宿主那边仍会走成 --rebase（宿主只有「强制变基」这一个实参，没有「强制合并」）'
+              : '')),
+          remedyMenuItem('rebase', '变基拉取（git pull --rebase）',
+            'git pull --rebase：把本地提交重放到远端之后，历史一条直线；冲突时留下 rebase 半成品（面板的继续 / 中止横幅接手）'),
+          remedyMenuItem('', '跟随全局设置（现在是' + remedyLabelOf(plugin.pullRebase === true ? 'rebase' : 'merge') + '）',
+            '删掉这个仓库自己选的那一格 —— 由全局「远程同步」组的「pull 用 rebase」说了算'),
+        ]),
+        ctxDialogItem({ key: 'push', glyph: '⇅', name: '同步' }),
       ]
       /* ── 顶栏 ⇣ 的右键菜单内容（kind === 'fetch'）──
 
@@ -8081,6 +8297,7 @@
             runSync('fetch', function () { return runOp('git/fetch', { depth: FETCH_SHALLOW_DEPTH }, 'fetch') })
           },
         }, '浅取近 ' + String(FETCH_SHALLOW_DEPTH) + ' 条'),
+        ctxDialogItem({ key: 'fetch', glyph: '⇣', name: '取回' }),
       ]
       /* ── 顶栏 ↓ 的右键菜单内容（kind === 'pull'）──
 
@@ -8134,6 +8351,27 @@
             runSync('pull', function () { return runOpApply('git/pull', { resetToRemote: true }, 'pull') })
           },
         }, '使用远端覆盖本地'),
+        ctxDialogItem({ key: 'pull', glyph: '↓', name: '拉取' }),
+      ]
+      /* ── 顶栏 ↷ 的右键菜单内容（kind === 'rebase'）──
+
+         这个菜单本单新开（原先 ↷ 没有 onContextMenu）：第一项与左键同一条路
+         （runSync('rebase', …) → runOp('git/pull', {rebase:true})，「变基更新」
+         本来就等于 pull --rebase），最后一项是「放入对话框」—— 四个网络键都有这一
+         项，↷ 不该是唯一一个放不进去的。 */
+      const rebaseSyncGuard = !repoOk || syncRunningKey('rebase')
+      const ctxRebaseItems = ctxMenu === null || ctxMenu.kind !== 'rebase' ? [] : [
+        h('button', {
+          key: 'update', type: 'button', className: 'dsh-git-menu-item',
+          title: 'git pull --rebase：先 fetch 再把当前分支的本地提交重放到上游之后（与左键单击同一条路）',
+          disabled: rebaseSyncGuard,
+          onClick: function (event) {
+            stopEvent(event)
+            setCtxMenu(null)
+            runSync('rebase', function () { return runOp('git/pull', { rebase: true }, 'pull') })
+          },
+        }, '变基更新（与左键同路）'),
+        ctxDialogItem({ key: 'rebase', glyph: '↷', name: '变基' }),
       ]
       const ctxCommitItems = ctxMenu === null ? [] : ctxMenu.kind === 'commit' ? [
         h('button', {
@@ -8949,7 +9187,8 @@
               : ctxMenu.kind === 'push' ? ctxPushItems
                 : ctxMenu.kind === 'fetch' ? ctxFetchItems
                   : ctxMenu.kind === 'pull' ? ctxPullItems
-                    : ctxMenu.kind === 'gutter' ? ctxGutterItems : ctxCommitItems)
+                    : ctxMenu.kind === 'rebase' ? ctxRebaseItems
+                      : ctxMenu.kind === 'gutter' ? ctxGutterItems : ctxCommitItems)
           : null,
         /* 文件行「重命名…」的浮层：与右键菜单同一族（光标锚、position:fixed、挂在
            面板根部），坐标用 viewportFixed 换过 —— 面板根带 transform 时 fixed 的

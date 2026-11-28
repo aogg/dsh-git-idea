@@ -148,9 +148,264 @@
       bumpData()
     }
 
+    /* ── 对话框（输入框那颗分支芯片）里的网络键 ──
+
+       「放入对话框」的落点：⇣ ↓ ↷ ⇅ 四颗键画在分支图标之前、分支名的左边（「分支
+       图标 + 分支名」这一组不拆开）。账是本浏览器偏好 dialogNetKeys（20-prefs.js），
+       次序恒为 fetch → pull → rebase → push；分不清领先/落后也不做显隐 —— 放进来是
+       读者自己选的，键忽然消失比多占一点宽度更糟。
+
+       点一下就跑那颗键的动作，成败只用一句 toast（芯片没有错误条）+ 一次 bump。
+       运行标记与顶栏共用（78-actions.js 的 runSyncAction）：面板在跑时这里也灰。
+       ↑ 那颗在芯片里画 ⇅，意思是「同步」：推 → 被拒就按项目补救方式拉一次 → 再推，
+       与顶栏 ↑ 左键同一份判定（remedyPlanOf），只是这里没有面板的状态可写，
+       成败都折进 toast。 */
+    function chipNetGlyph(key) {
+      return key === 'fetch' ? '⇣' : key === 'pull' ? '↓' : key === 'rebase' ? '↷' : '⇅'
+    }
+
+    function chipNetName(key) {
+      return key === 'fetch' ? '取回' : key === 'pull' ? '拉取' : key === 'rebase' ? '变基' : '同步'
+    }
+
+    function chipNetTitle(key, behind, ahead) {
+      const drift = behind > 0 || ahead > 0
+        ? '（落后 ' + String(behind) + ' · 领先 ' + String(ahead) + '）'
+        : ''
+      if (key === 'fetch') return '取回 ⇣：从所有远端取回最新引用' + drift
+      if (key === 'pull') return '拉取 ↓：拉取并合入当前分支' + drift
+      if (key === 'rebase') return '变基 ↷：先 fetch 再把当前分支变基到上游（git pull --rebase）' + drift
+      return '同步 ⇅：推送当前分支；被远端拒绝（远端有你没有的提交）时按项目补救方式拉取后再推一次（只补救一轮）' + drift
+    }
+
+    /* 芯片这一次动作的请求体：会话 id + 生效仓库（有的话）。与面板 runOp 的 base()
+       同一口径 —— repo 留空会让它回落到会话工作区，工作区嵌套仓库时那不是读者看着
+       的那个仓库。 */
+    function chipNetRequest(sessionId, repo, extra) {
+      const body = { sessionId: sessionId }
+      if (text(repo).length > 0) body.repo = text(repo)
+      return extra == null ? body : Object.assign(body, extra)
+    }
+
+    /* 芯片里的一次网络动作。返回 runSyncAction 的 promise（null = 同一动作正在跑）。
+       成败 → 一句 toast + bump；「没有上游需要先选」这类走不下去的场合也说得明白，
+       不假装成功。 */
+    function chipNetRun(key, sessionId, repo) {
+      if (syncActionIsRunning(key) === true) return null
+      const say = function (title, note) {
+        const said = text(note).replace(/\s+$/, '')
+        crashToast(title, said.length > 0 ? said : title)
+      }
+      const call = function (method, payload) {
+        return callHost(method, payload).then(function (reply) {
+          return { ok: reply != null && reply.ok === true, reply: reply }
+        }, function (failure) {
+          return { ok: false, reply: null, failure: failure }
+        })
+      }
+      const detailOf = function (outcome) {
+        if (outcome != null && outcome.reply != null) return commandDetail(outcome.reply)
+        return failureText(outcome != null ? outcome.failure : null)
+      }
+      /* 分支行（refs.local 里当前分支那一条）：pull 的上游判断与「绑哪个远端」都
+         读它，与卡片同一套（pullPlanOf 的输入）。 */
+      const rowOf = function (refs) {
+        const current = refs != null && Array.isArray(refs.current) && refs.current.length > 0
+          ? text(refs.current[0]) : ''
+        const local = refs != null && Array.isArray(refs.local) ? refs.local : []
+        for (let i = 0; i < local.length; i += 1) {
+          if (text(local[i].data) === current) return local[i]
+        }
+        return null
+      }
+      /* 拉取那一步：走 78-actions.js 的 pullPlanOf（与面板 / 卡片同一份上游规则）。
+         pick = 这个分支还没有上游、远端也没有同名分支 —— 芯片上没有选择层可开，
+         就地停下并说清下一步。 */
+      const pullStep = function (payload, alreadyReadRefs) {
+        return call('git/refs', chipNetRequest(sessionId, repo, null)).then(function (got) {
+          const refs = got.ok === true ? got.reply : null
+          const row = rowOf(refs)
+          const plan = pullPlanOf({
+            payload: payload,
+            hasUpstream: row != null && text(row.upstream).length > 0,
+            workKnown: row != null,
+            refs: refs,
+          })
+          if (plan.kind === 'apply') return call('git/pull', chipNetRequest(sessionId, repo, plan.payload))
+          if (plan.kind === 'read-refs' && alreadyReadRefs !== true) return pullStep(payload, true)
+          if (plan.kind === 'read-refs') return call('git/pull', chipNetRequest(sessionId, repo, payload))
+          return { ok: false, reply: null, stop: 'pick' }
+        })
+      }
+      /* ↑ 那颗：推 → 失败分类 → 按需拉一次 → 再推（只一轮）。判定是 78-actions.js
+         的 remedyPlanOf（三处共用）；「没有上游」这一支走既有的 pushRetryPlanOf
+         （设置开着就补一次 -u 推送）。 */
+      const syncStep = function () {
+        return call('git/push', chipNetRequest(sessionId, repo, null)).then(function (first) {
+          if (first.ok === true) {
+            say('推送完成', '已推送当前分支')
+            bumpData()
+            return null
+          }
+          const plan = remedyPlanOf({
+            message: detailOf(first),
+            mode: repoRemedyOf(repo),
+            alreadyRemedied: false,
+          })
+          if (plan.kind === 'setup-upstream') {
+            /* 与卡片那条一模一样：先问一次 refs，再让 pushRetryPlanOf 决定补不补。 */
+            return call('git/refs', chipNetRequest(sessionId, repo, null)).then(function (got) {
+              const refs = got.ok === true ? got.reply : null
+              const current = refs != null && Array.isArray(refs.current) && refs.current.length > 0
+                ? text(refs.current[0]) : ''
+              const retry = pushRetryPlanOf({
+                message: detailOf(first),
+                alreadySetUpstream: false,
+                pushSetUpstream: pluginConfig.pushSetUpstream === true,
+                refs: refs,
+                currentName: current,
+              })
+              if (retry.retry !== true) {
+                say('推送失败：这个分支还没有上游', '设置里打开「推送没有上游的分支时直接推上去并设上游」就会自动补一次；'
+                  + '也可以在面板的分支行右键里指定上游')
+                bumpData()
+                return null
+              }
+              return call('git/push', chipNetRequest(sessionId, repo, retry.payload)).then(function (second) {
+                if (second.ok === true) say('推送完成', '已推送当前分支，并设了上游')
+                else say('推送失败', detailOf(second))
+                bumpData()
+                return null
+              })
+            })
+          }
+          if (plan.kind === 'already-remedied' || plan.kind === 'none') {
+            say('推送失败', plan.kind === 'none'
+              ? syncRemedyNoneNote(detailOf(first))
+              : detailOf(first))
+            bumpData()
+            return null
+          }
+          /* retry-pull：按项目补救方式拉一次，拉成功再推一次。 */
+          const pullPayload = plan.mode === 'rebase' ? { rebase: true } : null
+          return pullStep(pullPayload, false).then(function (pulled) {
+            if (pulled.stop === 'pick') {
+              say('推送被远端拒绝，但这个分支还没有上游',
+                '先在面板里用 ↓ 选好远端分支并拉取，再回来按一次 ⇅（这次没有再次推送）')
+              bumpData()
+              return null
+            }
+            if (pulled.ok !== true) {
+              say('拉取失败', syncRemedyPullFailNote(detailOf(pulled)))
+              bumpData()
+              return null
+            }
+            return call('git/push', chipNetRequest(sessionId, repo, null)).then(function (again) {
+              if (again.ok === true) say('推送完成', syncRemedyDoneNote(plan.mode))
+              else say('推送失败', detailOf(again))
+              bumpData()
+              return null
+            })
+          })
+        })
+      }
+      const go = function () {
+        if (key === 'push') return syncStep()
+        if (key === 'fetch') {
+          return call('git/fetch', chipNetRequest(sessionId, repo, null)).then(function (outcome) {
+            if (outcome.ok === true) {
+              armBranchFetchBaseline(repo)
+              say('取回完成', '已从所有远端取回最新引用')
+            } else say('取回失败', detailOf(outcome))
+            bumpData()
+            return null
+          })
+        }
+        const payload = key === 'rebase' ? { rebase: true } : null
+        return pullStep(payload, false).then(function (outcome) {
+          if (outcome.stop === 'pick') {
+            say('这个分支还没有上游', '先在面板里用 ↓ 选好远端分支并拉取，再回来用芯片上的键')
+            bumpData()
+            return null
+          }
+          if (outcome.ok === true) say(key === 'rebase' ? '变基完成' : '拉取完成', key === 'rebase' ? '已变基到上游' : '已拉取当前分支')
+          else say(key === 'rebase' ? '变基失败' : '拉取失败', detailOf(outcome))
+          if (key === 'rebase') ringTreeReload()
+          else ringTreeReload()
+          bumpData()
+          return null
+        })
+      }
+      return runSyncAction(key, go)
+    }
+
+    /* 芯片里的一颗网络键：span role="button"（芯片本体是 button，里面已经住着可点的
+       span —— 64-branchhistory.js 的迷你开关就是先例，不能嵌真 button）。
+       点击第一句必须 stopEvent：芯片本体的点击是开合面板，不拦就会点一下键、面板
+       跟着开关一次。右键是同一动作的小菜单（「从对话框移出」）。
+       运行中：字符换成转圈（dsh-git-spin）并自己变淡；判定读共享的 syncActionRuns，
+       与面板顶栏同一份 —— 面板在跑，这里也灰。 */
+    function chipNetKey(key, sessionId, repo, behind, ahead, netMenu, setNetMenu) {
+      const glyph = chipNetGlyph(key)
+      const running = syncActionIsRunning(key) === true
+      const open = netMenu != null && netMenu.key === key
+      return h('span', {
+        key: 'net:' + key,
+        className: 'dsh-git-chip-net' + (running ? ' dsh-git-chip-net-run' : '') + (open ? ' dsh-git-chip-net-on' : ''),
+        role: 'button',
+        title: chipNetTitle(key, behind, ahead) + (running ? '（运行中…）' : '（右键：从对话框移出）'),
+        onClick: function (event) {
+          stopEvent(event)
+          if (running === true) return
+          chipNetRun(key, sessionId, repo)
+        },
+        onContextMenu: function (event) {
+          stopEvent(event)
+          if (event != null && typeof event.preventDefault === 'function') event.preventDefault()
+          if (setNetMenu == null) return
+          setNetMenu({
+            key: key,
+            x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
+            y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
+          })
+        },
+      }, running === true ? h('span', { className: 'dsh-git-spin' }, glyph) : glyph)
+    }
+
     function GitChip(props) {
       const isOpen = useOpen()
       const switching = useSwitchingTo()
+      /* 订阅本浏览器偏好（20-prefs.js 的信号）：对话框里放哪几颗网络键是读者在配置页
+         或右键菜单里改的，不订阅的话勾上要等下一次别的重绘才出现。chip 原先只读模块
+         变量 gitSettings，那一份不会推着重画。 */
+      const prefs = useGitSettings()
+      /* 芯片里那颗网络键的右键菜单（「从对话框移出」）：{key, x, y} = null 就是关着。
+         菜单是光标锚的小浮层，与面板的 ContextMenu 同一套做法（点外面 / Esc 关）。 */
+      const [netMenu, setNetMenu] = React.useState(null)
+      const [netMenuBox] = React.useState(function () { return { node: null } })
+      /* 芯片里的右键菜单：点外面 / Esc 关（与面板的 ContextMenu 同一条规矩；芯片这
+         边没有 panelNode 可借，用芯片自己的 ownerDocument）。菜单开着时右键另一颗
+         键，pointerdown 先把旧菜单关掉 —— 与面板那边一样。 */
+      React.useEffect(function () {
+        if (netMenu === null) return undefined
+        const doc = chipNode != null ? chipNode.ownerDocument
+          : (typeof document !== 'undefined' && document != null ? document : null)
+        if (doc == null || typeof doc.addEventListener !== 'function') return undefined
+        const down = function (event) {
+          const node = netMenuBox.node
+          const target = event != null ? event.target : null
+          if (node != null && typeof node.contains === 'function' && target != null
+            && typeof target.nodeType === 'number' && node.contains(target) === true) return
+          setNetMenu(null)
+        }
+        const escape = function (event) { if (event != null && event.key === 'Escape') setNetMenu(null) }
+        doc.addEventListener('pointerdown', down, true)
+        doc.addEventListener('keydown', escape, true)
+        return function () {
+          doc.removeEventListener('pointerdown', down, true)
+          doc.removeEventListener('keydown', escape, true)
+        }
+      }, [netMenu])
       const [info, setInfo] = React.useState(function () { return chipLabelFor(props.sessionId) })
       const reloadAt = useDataVersion()
       /* 谁写了那份读数都要重画：面板量完一次，chip 上的数字跟着变。 */
@@ -202,7 +457,7 @@
          watching this workspace, so the branch label and change count stay
          current off the Host's pushes. */
       React.useEffect(function () {
-        if (gitSettings.watchChip !== true) return undefined
+        if (prefs.watchChip !== true) return undefined
         return watchRepo(watched, sessionId, bumpData)
       }, [watched, repoVersion, sessionId, isOpen])
 
@@ -509,6 +764,13 @@
       /* 分支会话历史的迷你滑块（64-branchhistory.js）：挂在最左、分支图标之前，是
          本工作区注不注入的开关；点击 stopPropagation，别把 chip 本体的面板开合带出来。 */
       if (isRepo) children.push(branchHistoryChipSwitch(sessionId))
+      /* 对话框里的网络键（「放入对话框」的落点）：按 dialogNetKeys 的固定次序画在
+         分支名的左边、BranchIcon 之前 —— 不把「图标 + 名字」这一组拆开。 */
+      if (isRepo) {
+        for (let i = 0; i < prefs.dialogNetKeys.length; i += 1) {
+          children.push(chipNetKey(prefs.dialogNetKeys[i], sessionId, repo, behind, ahead, netMenu, setNetMenu))
+        }
+      }
       children.push(h(BranchIcon, {
         key: 'icon', size: 14, plus: !isRepo && info.phase === 'none',
         spin: switching !== null,
@@ -537,6 +799,37 @@
           h('span', { className: 'dsh-git-chip-n', key: 'ahead-n' }, ahead > 99 ? '99+' : String(ahead))))
       }
 
+      /* 右键菜单的元素：与芯片同一棵子树（position:fixed 脱离布局，不影响那行高度）。
+         菜单项只两件：跑一次这颗键、把它从对话框里移出。 */
+      if (netMenu != null) {
+        children.push(h('div', {
+          key: 'netmenu', className: 'dsh-git-menu dsh-git-chip-netmenu',
+          ref: function (node) { netMenuBox.node = node },
+          style: { position: 'fixed', left: String(netMenu.x) + 'px', top: String(netMenu.y) + 'px', right: 'auto' },
+        },
+          h('span', {
+            key: 'run', role: 'button', className: 'dsh-git-menu-item',
+            title: '现在就跑一次「' + chipNetName(netMenu.key) + ' ' + chipNetGlyph(netMenu.key) + '」',
+            onClick: function (event) {
+              stopEvent(event)
+              const key = netMenu.key
+              setNetMenu(null)
+              chipNetRun(key, sessionId, repo)
+            },
+          }, chipNetName(netMenu.key) + '（' + chipNetGlyph(netMenu.key) + '）'),
+          h('span', {
+            key: 'out', role: 'button', className: 'dsh-git-menu-item',
+            title: '把「' + chipNetName(netMenu.key) + ' ' + chipNetGlyph(netMenu.key) + '」这颗键从对话框里拿掉'
+              + '（顶栏那颗键的右键菜单里也能放回来）',
+            onClick: function (event) {
+              stopEvent(event)
+              const key = netMenu.key
+              setNetMenu(null)
+              toggleDialogNetKey(key)
+            },
+          }, '从对话框移出')))
+      }
+
       return h('button', {
         type: 'button',
         className: 'dsh-git-chip'
@@ -554,7 +847,7 @@
            hide a frequent action behind a gesture nothing else here uses. Outside
            a repository there is nothing to switch, so nothing pops up. */
         onPointerEnter: function () {
-          if (gitSettings.hoverSwitch === true && isOpen !== true && isRepo === true) hoverOpenSoon()
+          if (prefs.hoverSwitch === true && isOpen !== true && isRepo === true) hoverOpenSoon()
         },
         onPointerLeave: function () {
           if (switchMode === 'hover') hoverCloseSoon()

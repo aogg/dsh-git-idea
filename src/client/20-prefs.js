@@ -48,7 +48,15 @@
          差异行。与上面几个同一个层、同一个理由（怎么读补丁是这个浏览器的偏好），
          勾过一次之后后面进来都按这个读法。 */
       diffAllContext: false,
+      /* 对话框（输入框那颗分支芯片）里放哪些网络键：「放入对话框」的账。
+         次序固定为 fetch → pull → rebase → push（画的时候也按这个次序，与加入的
+         先后无关）；上限就是这四个动作本身。默认只放 push —— 输入框那一行每多
+         一颗键都在跟输入框抢宽度。旧存档里没有这一格时回默认。 */
+      dialogNetKeys: ['push'],
     }
+    /* 四个网络键的固定次序：顶栏从左到右就是这一条，对话框芯片照它画。
+       写在这里而不是画的地方 —— 归一化、进/出切换、芯片渲染三处必须同一份。 */
+    const NET_KEY_ORDER = ['fetch', 'pull', 'rebase', 'push']
     let gitSettings = Object.assign({}, SETTINGS_DEFAULTS)
     let settingsLoaded = false
     const settingsSignal = createSignal(function () { return gitSettings })
@@ -68,6 +76,10 @@
       out.diffWrap = raw.diffWrap === true
       out.diffLinePick = raw.diffLinePick === true
       out.diffAllContext = raw.diffAllContext === true
+      /* dialogNetKeys：旧存档没有这一格 → 默认 ['push']；有的话滤成固定次序、
+         不认识的键丢掉、重复的合成一个。 */
+      const asked = Array.isArray(raw.dialogNetKeys) ? raw.dialogNetKeys : SETTINGS_DEFAULTS.dialogNetKeys
+      out.dialogNetKeys = NET_KEY_ORDER.filter(function (key) { return asked.indexOf(key) >= 0 })
       return out
     }
 
@@ -84,6 +96,26 @@
       gitSettings = normalizeSettings(next)
       writeStoredJSON(SETTINGS_KEY, gitSettings)
       settingsSignal.notify()
+    }
+
+    /* 一颗键进/出对话框：写进本浏览器偏好（与悬停弹窗那条同一层、同一条落盘路）。
+       放进来的位置由 NET_KEY_ORDER 决定，不由「先放进哪一颗」决定 —— 昨天先放的
+       拉取不该让今天的两颗键换位置。认不出的键什么都不做（调用点都是四个已知的
+       网络键，这里是兜底）。 */
+    function toggleDialogNetKey(key) {
+      if (NET_KEY_ORDER.indexOf(key) < 0) return
+      const has = gitSettings.dialogNetKeys.indexOf(key) >= 0
+      const next = has
+        ? gitSettings.dialogNetKeys.filter(function (one) { return one !== key })
+        : NET_KEY_ORDER.filter(function (one) {
+          return one === key || gitSettings.dialogNetKeys.indexOf(one) >= 0
+        })
+      saveSettings(Object.assign({}, gitSettings, { dialogNetKeys: next }))
+    }
+
+    /* 这一颗键此刻在不在对话框里（右键菜单最后一项的文案与菜单项判断共用）。 */
+    function inDialogNetKeys(key) {
+      return gitSettings.dialogNetKeys.indexOf(key) >= 0
     }
 
     /* ── preferences, layer two: the plugin ──
@@ -134,6 +166,12 @@
          把它丢了的话，读者在配置页改一次 git 路径，各仓库写到一半的提交信息就全
          没了。原样搬运、不做清洗 —— 清洗是 Host 那边 normalizeDrafts 的职责。 */
       drafts: {},
+      /* 推送被拒时的自动补救方式（仓库根路径 → 'merge' | 'rebase'，78-actions.js 的
+         setRepoRemedy / repoRemedyOf 读写，host 70-config.js 的 normalizeSyncRemedy
+         归一化）。与 drafts 同一条先例：配置页保存的是**整份**配置，客户端的归一化
+         把它丢了的话，读者在配置页改一次 git 路径，各仓库选好的补救方式就全没了。
+         原样搬运、不做清洗 —— 清洗是 Host 那边 normalizeSyncRemedy 的职责。 */
+      syncRemedy: {},
       /* worktree → 主目录（host 65-worktree.js 的 git/wt-main-save 写、wtMainSnapshot
          读）。与 repos 同一条先例：配置页保存的是**整份**配置，客户端的归一化把它
          丢了的话，读者在配置页改一次 git 路径，手工纠正过的 worktree 主目录就全
@@ -227,6 +265,9 @@
       /* drafts 同 repos 一条先例：原样搬运，Host 那边负责清洗（见 PLUGIN_CONFIG_DEFAULTS
          里那一格的说明）。 */
       out.drafts = raw.drafts != null && typeof raw.drafts === 'object' && !Array.isArray(raw.drafts) ? raw.drafts : {}
+      /* syncRemedy 同 drafts 一条先例：原样搬运，Host 那边负责清洗
+         （normalizeSyncRemedy）。 */
+      out.syncRemedy = raw.syncRemedy != null && typeof raw.syncRemedy === 'object' && !Array.isArray(raw.syncRemedy) ? raw.syncRemedy : {}
       /* worktreeMains 同 repos/drafts 一条先例：原样搬运，Host 那边负责清洗。 */
       out.worktreeMains = raw.worktreeMains != null && typeof raw.worktreeMains === 'object' && !Array.isArray(raw.worktreeMains) ? raw.worktreeMains : {}
       /* worktreeMainsMeta 同 worktreeMains 一条先例：原样搬运，Host 那边负责清洗
