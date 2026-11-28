@@ -177,6 +177,16 @@ console.log('=== 1. remedyPlanOf：四种输出各由什么报错触发（PRD 12
   ok('拉取失败那一句：拉取原话 + （这次没有再次推送）',
     pure.syncRemedyPullFailNote('error: Your local changes would be overwritten').indexOf('error: Your local changes') === 0
     && pure.syncRemedyPullFailNote('error: Your local changes would be overwritten').indexOf('（这次没有再次推送）') > 0)
+  /* 缺陷 3：RPC 层失败（Failed to fetch，git 根本没被拉起）时错误条不许只剩兜底文案 ——
+     没拿到 git 输出的场合要补一句「这次请求本身就没到宿主」，读者才分得清「git 拒绝了
+     我」与「命令没发出去」；正常路径上「git 原话优先」的次序一个字节不变。 */
+  const noOutput = pure.syncRemedyNoneNote('')
+  ok('缺陷 3：没拿到 git 输出时兜底句补「没拿到 git 的输出：这次请求本身就没到宿主」',
+    noOutput.indexOf('推送失败（没有做任何自动补救）') === 0
+    && noOutput.indexOf('没拿到 git 的输出：这次请求本身就没到宿主') > 0, noOutput)
+  ok('缺陷 3：有 git 原话时原话仍旧排第一，不掺那句「没拿到输出」',
+    pure.syncRemedyNoneNote('fatal: Authentication failed').indexOf('fatal: Authentication failed') === 0
+    && pure.syncRemedyNoneNote('fatal: Authentication failed').indexOf('没拿到 git 的输出') < 0)
 }
 
 console.log('')
@@ -328,7 +338,8 @@ async function settle(sid) {
 }
 let tree = await settle('s-104')
 /* 生效仓库：面板的 init 那一读落地之后，单击仓库行把它指到 /tmp/ws（顶栏七件事都作用
-   在生效仓库上；不点的话 appliedRepo 是空串，右键里的补救方式子菜单会是灰的）。 */
+   在生效仓库上，本套后面的端到端补救顺序都拿 /tmp/ws 当那个仓库；补救方式子菜单不再
+   依赖这一下 —— appliedRepo 空着时它读的是 effectiveRepo 回落的那一份，见 3b）。 */
 {
   const row = byCls(tree, 'dsh-git-repo-row').find((r) => String(r.key) === 'repo:/tmp/ws')
   if (row !== undefined && typeof row.props.onClick === 'function') {
@@ -454,6 +465,58 @@ console.log('=== 3. ↑ 右键菜单：五项、次序、子菜单三项带勾�
     JSON.stringify(globalConfig == null ? null : globalConfig.syncRemedy))
   ok('删格之后生效值回落到全局（pullRebase 关着 → 合并拉取）',
     pure.repoRemedyChoiceOf('/tmp/ws') === '' && pure.repoRemedyOf('/tmp/ws') === 'merge')
+}
+
+console.log('')
+console.log('=== 3b. 缺陷 2：新会话里 appliedRepo 空着，「自动补救方式 ›」也不许是灰的 ===')
+{
+  /* 现场（3082 真跑出来的）：新会话里读者还没点过仓库行，appliedRepo 是空串 —— 修前
+     守卫是 appliedRepo.length === 0，这一项整条灰的、点不开，「点一下就生效」变成
+     「先去找并点一下仓库行」。修后守卫与勾选态读的都是面板此刻真正在看的那个仓库
+     （effectiveRepo：appliedRepo 优先，空着回落 Host 解析出的 work.repo —— 本文件
+     3367 行那一份既有口径，仓库块选中行与历史/变更/推送全用它）。 */
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: false }))
+  /* 工作区仓库自己选过 rebase：拿空串去读只会答「跟随全局（合并拉取）」，一读到
+     变基拉取就证明用的是 effectiveRepo 那一份，不是空串。 */
+  pure.setRepoRemedy('/tmp/ws', 'rebase')
+  env.fibers.clear()
+  const FID = 's-104-fresh'
+  const fresh0 = await settle(FID)
+  const freshKey = toolOf(fresh0, '↑')
+  if (freshKey === undefined) throw new Error('gp104: 新会话的面板没有 ↑ 右键挂点')
+  freshKey.props.onContextMenu(clickEv())
+  await wait(10)
+  const freshTree = await settle(FID)
+  const freshSub = subOf(freshTree)
+  /* byClass 拿到的是菜单项本身（MenuSub 渲染出来的那颗 div）：可点性看里面那颗
+     button 的 disabled，当前值看它的文案。 */
+  const freshSubBtn = freshSub === undefined ? undefined : buttonsOf(freshSub).find(function (b) {
+    return String(b.props.className || '').indexOf('dsh-git-menu-item-sub') >= 0
+  })
+  ok('新会话（appliedRepo 空）里「自动补救方式 ›」不是灰的（子菜单那颗按钮 disabled 不为真）',
+    freshSubBtn !== undefined && freshSubBtn.props.disabled !== true,
+    freshSubBtn === undefined ? '没有子菜单按钮' : 'disabled=' + String(freshSubBtn.props.disabled))
+  ok('新会话里父项读到的是工作区那个仓库当前的值（/tmp/ws 选过 rebase → 变基拉取）',
+    freshSub !== undefined && textOf(freshSub).indexOf('变基拉取') >= 0,
+    freshSub === undefined ? '' : textOf(freshSub))
+  /* 点下去必须落在同一个仓库上：否则面板说存好了、真按 ↑ 时却还按全局跑。 */
+  const markFresh = markOf()
+  if (freshSub !== undefined && typeof freshSub.props.onMouseEnter === 'function') freshSub.props.onMouseEnter()
+  await wait(10)
+  const freshTree2 = await settle(FID)
+  const freshFly = flyButtons(freshTree2)
+  if (freshFly.length > 0) freshFly[0].props.onClick(clickEv())
+  env.fireTimers(400)
+  await wait(20)
+  const freshSaved = callsSince(markFresh, 'git/config-save')
+  const freshConfig = freshSaved.length === 0 ? null : freshSaved[freshSaved.length - 1].args.config
+  ok('新会话里点「合并拉取」：写进的还是 /tmp/ws 那一格（按 effectiveRepo 存，不是空键）',
+    freshConfig != null && freshConfig.syncRemedy != null && freshConfig.syncRemedy['/tmp/ws'] === 'merge',
+    JSON.stringify(freshConfig == null ? null : freshConfig.syncRemedy))
+  /* 复原：别把这一格与面板状态留给后面的用例（它们仍以 s-104 那个面板为准）。 */
+  pure.setRepoRemedy('/tmp/ws', '')
+  pure.savePluginConfig(Object.assign({}, pure.pluginConfigOf(), { pullRebase: false }))
+  tree = await settle('s-104')
 }
 
 console.log('')
@@ -810,11 +873,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 }
 
 console.log('')
-console.log('=== 8. 宿主 git/pull 的 argv：merge 实参压过全局 pullRebase ===')
+console.log('=== 8. 宿主 git/pull 的 argv：merge 实参压过全局 pullRebase，且是 pull --no-rebase ===')
 {
   /* 契约是「读者选了什么就按什么跑」：全局 pullRebase 只回答「跟随全局」那一档。
      这里不看 git 的退出码（这个仓库没有远端，pull 一问就失败），只看 argv 成形是
-     哪一副 —— reply.command 就是 panelMutate 记进「命令」页的那个串。 */
+     哪一副 —— reply.command 就是 panelMutate 记进「命令」页的那个串。
+
+     合并档必须是 `pull --no-rebase`，不是裸 pull：git 2.27 起，pull.rebase / pull.ff
+     都没配、两个分支又分叉时，裸 `git pull` 会以退出码 128 拒绝执行并要求读者明说
+     「怎么合」（hint: You have divergent branches and need to specify how to
+     reconcile them.）—— 而这一档的语义恰恰是读者已经明说了要合并。 */
   const PULLREPO = TOP + '/pullrepo'
   fs.mkdirSync(PULLREPO, { recursive: true })
   const init = spawnSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: PULLREPO, env: HENV })
@@ -832,13 +900,21 @@ console.log('=== 8. 宿主 git/pull 的 argv：merge 实参压过全局 pullReba
 
   await setPullRebase(true)
   const merged = await pullWith({ merge: true })
-  ok('pullRebase=true + merge:true → argv 就是 pull（全局 rebase 被合并实参压过）',
-    tailOf(merged) === 'pull', tailOf(merged))
+  ok('pullRebase=true + merge:true → pull --no-rebase（全局 rebase 被合并实参压过，歧义定死为合并）',
+    tailOf(merged) === 'pull --no-rebase', tailOf(merged))
+  /* ① 合并档 payload 在宿主成形后是 --no-rebase：带的是 --no-rebase 而不是 --rebase，
+     也不是一个实参都没有的裸 pull（裸 pull 在分叉分支上必被 git 拒绝）。 */
+  const mergePayload = await pullWith({ merge: true })
+  ok('合并档 payload（{merge:true}）在宿主成形后带 --no-rebase：--no-rebase 在、--rebase 不在、不是裸 pull',
+    tailOf(mergePayload) === 'pull --no-rebase'
+    && tailOf(mergePayload).indexOf(' --rebase') < 0
+    && tailOf(mergePayload) !== 'pull',
+    tailOf(mergePayload))
   const both = await pullWith({ merge: true, rebase: true })
-  ok('merge:true 与 rebase:true 同时来 → 仍以 merge 为准（argv = pull）',
-    tailOf(both) === 'pull', tailOf(both))
+  ok('merge:true 与 rebase:true 同时来 → 仍以 merge 为准（argv = pull --no-rebase）',
+    tailOf(both) === 'pull --no-rebase', tailOf(both))
   const forcedRebase = await pullWith({ rebase: true })
-  ok('pullRebase=true + rebase:true → pull --rebase（↷ 那条路一字不变）',
+  ok('pullRebase=true + rebase:true → pull --rebase（↷ 那条路一字不变，没有 --no-rebase）',
     tailOf(forcedRebase) === 'pull --rebase', tailOf(forcedRebase))
   const followGlobal = await pullWith(null)
   ok('pullRebase=true + 两个实参都不带（跟随全局）→ pull --rebase',
@@ -846,10 +922,10 @@ console.log('=== 8. 宿主 git/pull 的 argv：merge 实参压过全局 pullReba
 
   await setPullRebase(false)
   const mergedOff = await pullWith({ merge: true })
-  ok('pullRebase=false + merge:true → pull（关着更不可能变基）',
-    tailOf(mergedOff) === 'pull', tailOf(mergedOff))
+  ok('pullRebase=false + merge:true → pull --no-rebase（关着更不可能变基）',
+    tailOf(mergedOff) === 'pull --no-rebase', tailOf(mergedOff))
   const followOff = await pullWith({})
-  ok('pullRebase=false + 两个实参都不带（跟随全局）→ pull',
+  ok('pullRebase=false + 两个实参都不带（跟随全局）→ 裸 pull 照旧（跟随全局那两档一个字节不变）',
     tailOf(followOff) === 'pull', tailOf(followOff))
 }
 

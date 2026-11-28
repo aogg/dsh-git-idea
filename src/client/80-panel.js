@@ -4301,9 +4301,13 @@
               setOkNote('推送完成：已推送当前分支')
               return null
             }
+            /* 补救方式与它那一格配置都按「面板此刻真正在看的仓库」取（effectiveRepo，
+               与 ↑ 右键子菜单同一份口径）：新会话里 appliedRepo 还是空串时，读者刚在
+               右键里点的那一格才认得出来 —— 否则这里回落成全局，眼前点的「变基拉取」
+               会被静默无视。 */
             const plan = remedyPlanOf({
               message: commandDetail(got.reply),
-              mode: repoRemedyOf(appliedRepo),
+              mode: repoRemedyOf(effectiveRepo),
               alreadyRemedied: false,
             })
             if (plan.kind === 'setup-upstream') {
@@ -4319,7 +4323,7 @@
             /* retry-pull：按项目级补救方式拉一次（merge 带 merge:true，rebase 带
                rebase:true，跟随全局两个都不带、让 pullRebase 说了算；请求体由
                remedyPullPayloadOf 一份给出，argv 在 Host 成形）。 */
-            const pullPayload = remedyPullPayloadOf(appliedRepo)
+            const pullPayload = remedyPullPayloadOf(effectiveRepo)
             return runOp('git/pull', pullPayload, 'pull').then(function (pulled) {
               const got2 = pulled == null ? { ok: false, reply: null, stop: '' } : pulled
               if (got2.ok !== true) {
@@ -8154,19 +8158,26 @@
          值与配置页「项目配置 → 推送被拒时的自动补救」是同一个键（syncRemedy，
          一仓一份存进插件配置 dsh-git-idea.json，见 78-actions.js 的 setRepoRemedy /
          repoRemedyOf）：点一下就生效并永久保存，不需要确认框（可逆）。父项把当前值
-         写在标签里（「自动补救方式：合并拉取 ›」），免得再点进去才知道现在是哪种。 */
-      const remedyChoice = repoRemedyChoiceOf(appliedRepo)
-      const remedyNow = repoRemedyOf(appliedRepo)
+         写在标签里（「自动补救方式：合并拉取 ›」），免得再点进去才知道现在是哪种。
+
+         **「这个仓库」= 面板此刻真正在看的那个仓库**，用的就是上面那次渲染里已有
+         的 effectiveRepo（appliedRepo 优先，空着就回落 Host 解析出的 work.repo；
+         仓库块的选中行、历史 / 变更 / 推送全都用这一份）—— 不是 appliedRepo 自己。
+         新会话里读者还没点过任何仓库行，appliedRepo 是空串，可面板明明就在看
+         work.repo 那个仓库：拿空串当守卫，这一项整条是灰的、点不开，读者的「点一下
+         就生效」就变成「先找到并点一下仓库行」（3082 上真跑出来的现场）。 */
+      const remedyChoice = repoRemedyChoiceOf(effectiveRepo)
+      const remedyNow = repoRemedyOf(effectiveRepo)
       const remedySubLabel = '自动补救方式：' + (remedyChoice.length > 0
         ? remedyLabelOf(remedyChoice)
         : '跟随全局（' + remedyLabelOf(remedyNow) + '）')
       const saveRemedyMode = function (mode) {
-        const wrote = setRepoRemedy(appliedRepo, mode)
+        const wrote = setRepoRemedy(effectiveRepo, mode)
         if (wrote.length > 0) {
           setOkNote('这个仓库的自动补救方式：' + remedyLabelOf(wrote))
           return
         }
-        setOkNote('这个仓库的自动补救方式：跟随全局设置（现在是' + remedyLabelOf(repoRemedyOf(appliedRepo)) + '）')
+        setOkNote('这个仓库的自动补救方式：跟随全局设置（现在是' + remedyLabelOf(repoRemedyOf(effectiveRepo)) + '）')
       }
       const remedyMenuItem = function (mode, label, title) {
         const on = remedyChoice === mode
@@ -8225,11 +8236,12 @@
           key: 'remedy', label: remedySubLabel,
           title: '推送被远端拒绝（远端有你没有的提交）时自动用哪种方式拉取 —— 按仓库记，永久保存；'
             + '缺这一格时跟随全局「远程同步」组的 pullRebase',
-          disabled: appliedRepo.length === 0,
+          disabled: effectiveRepo.length === 0,
         }, [
           remedyMenuItem('merge', '合并拉取（git pull）',
-            'git pull：拉取并合入当前分支 —— 会造一个合并提交，历史保留分叉；'
-            + '选了这一档就真的跑 git pull，全局「pull 用 rebase」开着也一样（宿主有「强制合并」实参）'),
+            'git pull --no-rebase：拉取并合入当前分支 —— 会造一个合并提交，历史保留分叉；'
+            + '选了这一档就真的跑合并（宿主用 --no-rebase 把 git 2.27 起「分叉要明说怎么合」的'
+            + '歧义定死，全局「pull 用 rebase」开着也一样）'),
           remedyMenuItem('rebase', '变基拉取（git pull --rebase）',
             'git pull --rebase：把本地提交重放到远端之后，历史一条直线；冲突时留下 rebase 半成品（面板的继续 / 中止横幅接手）'),
           remedyMenuItem('', '跟随全局设置（现在是' + remedyLabelOf(plugin.pullRebase === true ? 'rebase' : 'merge') + '）',

@@ -668,10 +668,17 @@
       return '推送被远端拒绝（远端有你没有的提交），已' + pulled + '后重新推送成功'
     }
 
-    /* 不可自愈的那一句：git 的原话照旧，后面注明这次一次自动动作都没做。 */
+    /* 不可自愈的那一句：git 的原话照旧，后面注明这次一次自动动作都没做。
+       没有原话 = 这次根本没拿到 git 的输出（RPC 断了、浏览器到宿主那段 Failed to
+       fetch，git 压根没被拉起），兜底句后面补一句把这件事说破 —— 读者才分得清
+       「git 拒绝了我」和「命令没发出去」。拿到原话时次序不变：原话永远排第一。 */
     function syncRemedyNoneNote(message) {
       const said = text(message).replace(/\s+$/, '')
-      return (said.length > 0 ? said : '推送失败') + '（没有做任何自动补救）'
+      if (said.length === 0) {
+        return '推送失败（没有做任何自动补救）'
+          + ' —— 没拿到 git 的输出：这次请求本身就没到宿主'
+      }
+      return said + '（没有做任何自动补救）'
     }
 
     /* 拉取那一步没成：拉取的原话照旧，注明这次没有再次推送。 */
@@ -728,8 +735,10 @@
 
     /* 补救里那一步拉取的请求体（面板 ↑ / 弹窗卡片 ↑ / 对话框芯片 ⇅ 三处共用一份）：
        **仓库自己选的那一档**译成宿主认得的实参 ——
-         · 'merge'  → { merge: true }    宿主一律 ['pull']，全局 pullRebase 开着也不许
-                                       把读者明说的合并改写成变基（80-rpc.js 的 git/pull）；
+         · 'merge'  → { merge: true }    宿主一律 ['pull', '--no-rebase']（合并档自己把
+                                       git 2.27 起「分叉要明说怎么合」的歧义定死；裸 pull
+                                       在分叉分支上会被 git 以 128 拒绝），全局 pullRebase
+                                       开着也不许把读者明说的合并改写成变基（80-rpc.js 的 git/pull）；
          · 'rebase' → { rebase: true }   与顶栏 ↷ 同一个实参；
          · ''（跟随全局）→ null          一个字节都不带，让宿主的 pullRebase 说了算 ——
                                        行为与从前完全一致。

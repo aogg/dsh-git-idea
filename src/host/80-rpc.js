@@ -785,15 +785,27 @@ onRpc('git/pull', async function (input) {
      —— input.rebase === true 时无条件 ['pull','--rebase']，把 pullRebase 配置盖过去
      （配置只回答「普通 ↓ 默认哪种形状」，不该能反过来压住按钮明说的要求）。
      「合并拉取」是同一件事的反方向（↑ 右键「自动补救方式 ›」选了「合并拉取」、
-     配置页「项目配置」档的同一个三选一）：input.merge === true 时无条件 ['pull']，
-     pullRebase 开着也不许把读者明说的合并改写成变基 —— 选了什么就真的跑什么，
-     配置只回答「跟随全局」那一档。
+     配置页「项目配置」档的同一个三选一）：input.merge === true 时无条件
+     ['pull', '--no-rebase']，pullRebase 开着也不许把读者明说的合并改写成变基 ——
+     选了什么就真的跑什么，配置只回答「跟随全局」那一档。
+
+     **这一档不许用裸 `git pull`**：git 2.27 起，`pull.rebase` 与 `pull.ff` 都没配、
+     两个分支又已经分叉时，裸 pull 拒绝执行、要求读者自己说清怎么合：
+
+       hint: You have divergent branches and need to specify how to reconcile them.
+       hint:   git config pull.rebase false  # merge
+
+     退出码 128。而这一档的语义恰恰是「读者已经明说了要合并」——让 git 再问一遍就是
+     把答案丢掉（现场：3082 上选「合并拉取」、↑ push 被 non-fast-forward 拒，自动补救
+     的裸 pull 回上面这两行，origin 永远拿不到本地提交）。--no-rebase 只把这一档的
+     歧义定死为合并，其余两档一个字节不变：跟随全局 / 明说变基都不带这个实参，仍旧
+     听 config.pullRebase 与 --rebase（不带实参时 git 自己的 pull.ff 也照旧说了算）。
      两个实参都带上时以 merge 为准：读者明说的合并比配置更硬，而 merge 只会出在
      「我就要合并」那一档上。都不带才轮到 pullRebase。
      setUpstream 的绑定流程与这两个开关无关 —— 先绑后拉的顺序照旧。 */
   const mergeOnly = input != null && input.merge === true
   const argv = mergeOnly === true
-    ? ['pull']
+    ? ['pull', '--no-rebase']
     : ((input != null && input.rebase === true) || config.pullRebase === true ? ['pull', '--rebase'] : ['pull'])
   /* ── ↓ 右键菜单的两个变体（客户端只说要什么，argv 在这里成形）──
 
