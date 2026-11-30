@@ -22,11 +22,18 @@ ok('新键里的既有内容原样保留', JSON.parse(store['dsh.git-idea.stars'
 
 /* 改一个设置：写进的就是新键，老键里的 watch* 三个键 normalize 后静默丢弃、
    保存时不回写。设置页已经搬进面板「配置」页的「全局配置」档（79-globalconfig.js），
-   这里从面板走同一条路。最后一个勾选框属于「本浏览器」（悬停切换）：拨它不影响
-   后面的用例 —— 监听/自动刷新那一组设置已整个删除，头一个不能碰的换成了它。 */
+   这里从面板走同一条路。拨的是「本浏览器」组里的「悬停切换」那一个（按标签文字
+   找，不按位置找 —— 「本浏览器」组还会长出新勾选框，最后一个不再是它）：拨它不
+   影响后面的用例 —— 监听/自动刷新那一组设置已整个删除。
+   标签的原文是「鼠标停在输入框旁的 Git 按钮上，弹出分支切换卡片（点一下就切）」，
+   找的是这句话的开头（写「悬停」两个字找不到 —— 界面上没有那两个字）。 */
 const settingsTree = await openConfig('global', 'gp40-store')
-const localBoxes = inputs(settingsTree).filter((n) => n.props.type === 'checkbox')
-localBoxes[localBoxes.length - 1].props.onChange({ target: { checked: false } })
+const boxWithLabel = (t, needle) => {
+  const label = byClass(t, 'dsh-git-set-check').find((n) => textOf(n).indexOf(needle) >= 0)
+  return label === undefined ? undefined : collect(label).find((n) => n.type === 'input' && n.props.type === 'checkbox')
+}
+const hoverBox = boxWithLabel(settingsTree, '鼠标停在输入框旁')
+hoverBox.props.onChange({ target: { checked: false } })
 await wait(10)
 const savedSettings = JSON.parse(store['dsh.git-idea.settings'])
 ok('设置写进 dsh.git-idea.settings', savedSettings.hoverSwitch === false)

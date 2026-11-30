@@ -267,14 +267,29 @@ onRpc('git/gh-device-poll', function (input) { return ghDevicePoll(input) })
 
 /* Never cached: its whole purpose is to observe change. `paths` narrows the
    working-tree half of the signature to what is on screen — see watchCommand for
-   what a whole-tree status costs on a slow mount. */
+   what a whole-tree status costs on a slow mount.
+
+   ── 廉价签名先试进程内直读（58-gitdata.js）──
+   `deep === false`（常驻轮询与 chip 的那种读）只要元数据：refs 表 / HEAD / 三个文件戳，
+   而这三样本来就是几个 stat 加两个小文件。直读把 112–153ms 的一次 spawn（沙箱里是一个
+   bwrap）压到 1ms 以内，且输出与 watchCommand 逐字节相同（test/gp102 对拍）。
+   直读说不清（不是仓库之外的各种特殊情况、无沙箱策略、熔断中、远端工作区……）时回
+   下面那条老路 —— watchCommand 本身一个字节都没动。
+   `deep === true` 带 status（整树扫描）**永远**走命令行：那不是元数据。 */
 onRpc('git/watch', function (input) {
   const target = repoFrom(input, null)
   if (target === undefined) return { ok: false, repo: null, sig: '' }
   const deep = input != null && input.deep === true
   const paths = deep ? readPaths(input) : []
-  return probeShell(input, watchCommand(target, deep, paths)).then(function (probe) {
-    return { ok: true, repo: target, sig: probe.stdout, paths: paths }
+  const legacy = function () {
+    return probeShell(input, watchCommand(target, deep, paths)).then(function (probe) {
+      return { ok: true, repo: target, sig: probe.stdout, paths: paths }
+    })
+  }
+  if (deep === true) return legacy()
+  return gitDataSignature(target, argsFor(input)).then(function (sig) {
+    if (sig !== null) return { ok: true, repo: target, sig: sig, paths: paths }
+    return legacy()
   })
 })
 

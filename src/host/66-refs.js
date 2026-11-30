@@ -34,8 +34,44 @@ async function authorsSnapshot(input) {
   return await cached(repo, 'authors', function () { return readAuthors(input, repo) })
 }
 
+/* ── 一行行读出来的列：完整引用名 → 那一行的所有列 ──
+
+   直读那条路给名字集合，日期/上游/领先落后仍要这一次 for-each-ref（那几样要提交对象与
+   rev-list，直读不做）；这个函数就是「命令行的那些列」，两边按完整引用名对齐。 */
+function refColumns(stdout) {
+  const out = new Map()
+  const rows = String(stdout == null ? '' : stdout).split('\n')
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].length === 0) continue
+    const fields = rows[i].split('\u001f')
+    out.set(field(fields, 0), {
+      short: field(fields, 1),
+      isCurrent: fields[2] === '*',
+      upstream: field(fields, 4),
+      track: field(fields, 5),
+      at: parseInt(fields[6], 10) || 0,
+    })
+  }
+  return out
+}
+
+function refRemotePartsOf(full, short) {
+  if (full.indexOf('refs/remotes/') !== 0) return null
+  const slash = short.indexOf('/')
+  const name = slash < 0 ? short : short.slice(0, slash)
+  const rest = slash < 0 ? short : short.slice(slash + 1)
+  if (rest.length === 0 || rest === 'HEAD') return null
+  return { name: name, rest: rest }
+}
+
 async function readRefs(input, repo) {
   const args = argsFor(input)
+  /* ── 先试进程内直读（58-gitdata.js 的 gitDataRefs）──
+     名字集合、当前分支、远端分组（含配置里声明、还没 fetch 的远端）直读都能给，
+     `git remote` 这一次 spawn 因此省掉；日期与领先/落后仍要下面这次 for-each-ref 补齐
+     （要提交对象与 rev-list，直读不做）。答是否成立由直读自己判：说不清就返回 null，
+     这条命令行的老路一个字节都不变。两次 spawn → 一次。 */
+  const data = repo === undefined ? null : await gitDataRefs(repo, args)
   /* The tracking columns matter as much as the names here: the tree is where a
      branch and its standing against its upstream are seen together, and the
      atoms are free once the command is running anyway. */
@@ -47,32 +83,79 @@ async function readRefs(input, repo) {
   if (listed.exitCode !== 0) {
     return { ok: false, repo: repo === undefined ? null : repo, error: 'not-a-repository', stderr: listed.stderr, noGit: gitMissing(listed), current: [], local: [], remote: [] }
   }
+  const columns = refColumns(listed.stdout)
   const local = []
   const current = []
   const remoteMap = new Map()
-  const rows = listed.stdout.split('\n')
-  for (let i = 0; i < rows.length; i += 1) {
-    if (rows[i].length === 0) continue
-    const fields = rows[i].split('\u001f')
-    const full = field(fields, 0)
-    const short = field(fields, 1)
-    const isCurrent = fields[2] === '*'
-    if (full.indexOf('refs/heads/') === 0) {
-      const counts = trackCounts(field(fields, 5))
+  if (data !== null) {
+    const seen = new Set()
+    for (let i = 0; i < data.local.length; i += 1) {
+      const row = data.local[i]
+      seen.add(row.full)
+      const col = columns.get(row.full)
+      const counts = trackCounts(col === undefined ? '' : col.track)
+      const display = col === undefined ? row.name : col.short
       local.push({
-        segments: short.split('/'), data: short,
-        upstream: field(fields, 4),
-        ahead: counts.ahead, behind: counts.behind,
-        at: parseInt(fields[6], 10) || 0,
+        segments: display.split('/'), data: display,
+        upstream: col === undefined ? (row.upstream === null ? '' : row.upstream) : col.upstream,
+        ahead: col === undefined ? row.ahead : counts.ahead,
+        behind: col === undefined ? row.behind : counts.behind,
+        at: col === undefined ? row.at : col.at,
       })
-      if (isCurrent) current.push(short)
-    } else if (full.indexOf('refs/remotes/') === 0) {
-      const slash = short.indexOf('/')
-      const remoteName = slash < 0 ? short : short.slice(0, slash)
-      const rest = slash < 0 ? short : short.slice(slash + 1)
-      if (rest.length === 0 || rest === 'HEAD') continue
-      if (!remoteMap.has(remoteName)) remoteMap.set(remoteName, [])
-      remoteMap.get(remoteName).push({ segments: rest.split('/'), data: short })
+      if (col !== undefined && col.isCurrent === true) current.push(display)
+    }
+    /* 两次读之间新建的分支（for-each-ref 里有、直读那份里没有）：一行都不丢。 */
+    columns.forEach(function (col, full) {
+      if (full.indexOf('refs/heads/') !== 0 || seen.has(full)) return
+      const counts = trackCounts(col.track)
+      local.push({
+        segments: col.short.split('/'), data: col.short,
+        upstream: col.upstream, ahead: counts.ahead, behind: counts.behind, at: col.at,
+      })
+      if (col.isCurrent === true) current.push(col.short)
+    })
+    /* 远端分组：直读那份为准（配置里声明却没 fetch 的远端也在里面），for-each-ref 里
+       新出现的远端引用补进对应的组（组名顺序 = 直读顺序 + 新出现的）。 */
+    for (let i = 0; i < data.remote.length; i += 1) {
+      const refs = []
+      for (let j = 0; j < data.remote[i].refs.length; j += 1) {
+        refs.push({ segments: data.remote[i].refs[j].segments.slice(), data: data.remote[i].refs[j].data })
+      }
+      remoteMap.set(data.remote[i].name, refs)
+    }
+    columns.forEach(function (col, full) {
+      const parts = refRemotePartsOf(full, col.short)
+      if (parts === null) return
+      if (!remoteMap.has(parts.name)) remoteMap.set(parts.name, [])
+      const group = remoteMap.get(parts.name)
+      for (let i = 0; i < group.length; i += 1) if (group[i].data === col.short) return
+      group.push({ segments: parts.rest.split('/'), data: col.short })
+    })
+  } else {
+    const rows = listed.stdout.split('\n')
+    for (let i = 0; i < rows.length; i += 1) {
+      if (rows[i].length === 0) continue
+      const fields = rows[i].split('\u001f')
+      const full = field(fields, 0)
+      const short = field(fields, 1)
+      const isCurrent = fields[2] === '*'
+      if (full.indexOf('refs/heads/') === 0) {
+        const counts = trackCounts(field(fields, 5))
+        local.push({
+          segments: short.split('/'), data: short,
+          upstream: field(fields, 4),
+          ahead: counts.ahead, behind: counts.behind,
+          at: parseInt(fields[6], 10) || 0,
+        })
+        if (isCurrent) current.push(short)
+      } else if (full.indexOf('refs/remotes/') === 0) {
+        const slash = short.indexOf('/')
+        const remoteName = slash < 0 ? short : short.slice(0, slash)
+        const rest = slash < 0 ? short : short.slice(slash + 1)
+        if (rest.length === 0 || rest === 'HEAD') continue
+        if (!remoteMap.has(remoteName)) remoteMap.set(remoteName, [])
+        remoteMap.get(remoteName).push({ segments: rest.split('/'), data: short })
+      }
     }
   }
   const remote = []
@@ -81,26 +164,35 @@ async function readRefs(input, repo) {
      引用都没有，整个远端就从这张表里消失（`git remote -v` 明明列着它）。所以再问
      一次 `git remote` 拿配置声明的远端名，把表里没有的并到表尾，refs 给空数组 ——
      客户端照旧画「远程 · 名字」分组，组内自己说明没有远程分支。这一步在 readRefs
-     里做，答复整体走 refs 那份读缓存，寿命与 for-each-ref 相同，不另立缓存。 */
-  const configured = await git(args, ['remote'], null, {})
-  /* 读不出来（理论上 for-each-ref 都成功了它不该失败）就保持引用推导的原样：
-     少并几个名字，好过让整张分支表跟着一次附属读数失败。 */
-  if (configured.exitCode === 0) {
-    const known = new Set()
-    for (let i = 0; i < remote.length; i += 1) known.add(remote[i].name)
-    const names = configured.stdout.split('\n')
-    for (let i = 0; i < names.length; i += 1) {
-      const name = names[i].trim()
-      if (name.length === 0 || known.has(name)) continue
-      known.add(name)
-      remote.push({ name: name, refs: [] })
+     里做，答复整体走 refs 那份读缓存，寿命与 for-each-ref 相同，不另立缓存。
+     直读那条路已经把它自己读到的远端名并进 remote 了（同一条口径），那次 `git remote`
+     就不必再起来。 */
+  if (data === null) {
+    const configured = await git(args, ['remote'], null, {})
+    /* 读不出来（理论上 for-each-ref 都成功了它不该失败）就保持引用推导的原样：
+       少并几个名字，好过让整张分支表跟着一次附属读数失败。 */
+    if (configured.exitCode === 0) {
+      const known = new Set()
+      for (let i = 0; i < remote.length; i += 1) known.add(remote[i].name)
+      const names = configured.stdout.split('\n')
+      for (let i = 0; i < names.length; i += 1) {
+        const name = names[i].trim()
+        if (name.length === 0 || known.has(name)) continue
+        known.add(name)
+        remote.push({ name: name, refs: [] })
+      }
     }
   }
   /* 一个 ref 都没标出当前分支，可能不是游离 HEAD，而是这个分支还没有提交 ——
-     那也要说出它的名字（见 `headBranchWithoutCommit`）。 */
+     那也要说出它的名字（见 `headBranchWithoutCommit`）。直读那条路直接读的是 HEAD
+     文件，这个问题它已经答了，不必再起一次 symbolic-ref。 */
   if (current.length === 0) {
-    const unborn = await headBranchWithoutCommit(args)
-    if (unborn.length > 0) current.push(unborn)
+    if (data !== null) {
+      for (let i = 0; i < data.current.length; i += 1) current.push(data.current[i])
+    } else {
+      const unborn = await headBranchWithoutCommit(args)
+      if (unborn.length > 0) current.push(unborn)
+    }
   }
   return { ok: true, repo: listed.cwd, current: current, local: local, remote: remote }
 }

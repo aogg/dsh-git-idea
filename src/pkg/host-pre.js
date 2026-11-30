@@ -16,6 +16,44 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createRequire } from 'node:module'
+
+/* ── 注入给函数体的 git 包（58-gitdata.js 的第一层）──
+
+   函数体里**没有 import**：它同时被包版（真 ES 模块）和 bridge 版（new Function 的
+   函数体）执行，bridge 版连 require 都没有。所以包在这里加载，函数体用
+   `typeof pkgGit === 'undefined'` 守卫 —— 与 liveHub 同一个模式。
+
+   · 只暴露读引用/配置的四个**读小文件**的方法（currentBranch / resolveRef /
+     listBranches / getConfig）。readCommit / readBlob / log / statusMatrix 会把整个
+     pack 读进内存做全量 SHA-1 校验（实测 276MB pack 上单次 readBlob 400ms），绝不给
+     函数体拿去用；也不建共享 cache（那会让常驻 RSS 从 79MB 涨到 677MB，而且没有
+     失效逻辑）。
+   · 包不在（没装、装坏了、被裁掉了）时 pkgGit 是 undefined：纯 fs 那一层（第 2 层）
+     照样把签名 / 引用表 / HEAD / 本地配置读完，只是少了包对个别读法的偏好 —— 启动
+     不受影响。所以这里用 createRequire + try/catch，不用静态 import（静态 import 失败
+     会连整个模块一起带走）。 */
+const pkgGit = (function () {
+  try {
+    const requireFromHere = createRequire(import.meta.url)
+    const loaded = requireFromHere('isomorphic-git')
+    const api = loaded != null && loaded.default != null ? loaded.default : loaded
+    if (api == null || typeof api.resolveRef !== 'function') {
+      console.error('dsh-git-idea: [gitdata][pkg] isomorphic-git (包) 导出的形状不认识，直读只用纯 fs 那一层')
+      return undefined
+    }
+    return {
+      currentBranch: api.currentBranch,
+      resolveRef: api.resolveRef,
+      listBranches: api.listBranches,
+      getConfig: api.getConfig,
+    }
+  } catch (error) {
+    console.error('dsh-git-idea: [gitdata][pkg] isomorphic-git (包) 加载不到，直读只用纯 fs 那一层：'
+      + String(error != null && error.message !== undefined ? error.message : error))
+    return undefined
+  }
+})()
 
 /* 面板到浏览器的实时推送（77-cmdrec.js 的 cmdlog-start / cmdlog-exit）汇聚在这个
    对象上：body 片段只认它。默认是一个 no-op —— bridge 版没有 pkg 层，liveSend 里

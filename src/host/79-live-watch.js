@@ -168,21 +168,45 @@ function liveRepoRemember(fresh) {
  * 失败语义：整轮非 0 退出 / 超时 / 抛出 → 这一轮一个仓库都不推送，已有基线一个字节
  * 都不动，下一轮照常再读。单仓时代失败是「按空签名记基线」，整轮失败不是那个意思:
  * 它说的是「这一轮什么都没读到」，不是「这些仓库全都变空了」，所以不能拿空签名去
- * 覆盖真基线。 */
+ * 覆盖真基线。
+ *
+ * ── 先试进程内直读（58-gitdata.js）──
+ * 廉价签名（watchCommand 的 shallow 半边）只读元数据，直读是几个 stat + 两个小文件：
+ * 一轮 24 个仓库从「一条拼接脚本 112–153ms」变成「几毫秒、零 spawn」（签名逐字节相同，
+ * test/gp102 对拍）。直读说不清的仓库（远端工作区、读不动的 .git、熔断中、只读会话……）
+ * 仍旧走下面那条整轮一条脚本的老路：**只把直读答不上来的仓库拼进去**，所以「一轮一次
+ * invoke」的既有形状与僵尸预算原样保留（24 个全答得上时才是零 spawn）。 */
 async function livePollRound(repos) {
   if (repos.length === 0) return
-  let sigs = null
-  try {
-    const probe = await invoke(liveWatchBatchCommand(repos), {}, null, { timeoutMs: 20000 })
-    if (probe != null && probe.exitCode === 0) {
-      sigs = parseLiveWatchBatch(probe.stdout, repos.length)
-    }
-  } catch (error) {
-    console.error('dsh-git-idea: live 签名整轮读不动（这一轮不推送、基线不动）', String(error))
-    sigs = null
+  const sigs = []
+  const askedAt = []
+  const asked = []
+  for (let i = 0; i < repos.length; i += 1) {
+    const sig = await gitDataSignature(repos[i], {})
+    sigs.push(sig)
+    if (sig !== null) continue
+    askedAt.push(i)
+    asked.push(repos[i])
   }
-  if (sigs === null) return
-  for (let i = 0; i < repos.length; i += 1) liveApplySignature(repos[i], sigs[i])
+  if (asked.length > 0) {
+    let parsed = null
+    try {
+      const probe = await invoke(liveWatchBatchCommand(asked), {}, null, { timeoutMs: 20000 })
+      if (probe != null && probe.exitCode === 0) parsed = parseLiveWatchBatch(probe.stdout, asked.length)
+    } catch (error) {
+      console.error('dsh-git-idea: live 签名整轮读不动（这一轮不推送、基线不动）', String(error))
+      parsed = null
+    }
+    /* 整轮失败：命令行那一批读不到，但直读已经答上来的仓库仍是这次轮询的真答案 ——
+       它们照常落地；asked 里那些保持 null（「这一轮没读到」），基线一个字节都不动。 */
+    if (parsed !== null) {
+      for (let i = 0; i < asked.length; i += 1) sigs[askedAt[i]] = parsed[i]
+    }
+  }
+  for (let i = 0; i < repos.length; i += 1) {
+    if (sigs[i] === null) continue
+    liveApplySignature(repos[i], sigs[i])
+  }
 }
 
 /* 单个仓库的签名落地：基线比较 → 最小推送间隔 → 先失效读缓存再广播。与合并前

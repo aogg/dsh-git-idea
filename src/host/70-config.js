@@ -23,6 +23,13 @@ function normalizeConfig(raw) {
     /* Which git to run. Empty means "the one on the deployment's PATH", which is
        what every command used before this key existed. */
     gitPath: '',
+    /* ── 读少量 git 元数据走哪条路（58-gitdata.js 的抽象层）──
+       'auto'（默认）= 能进程内直读就直读、说不清就回退命令行；'js' = 同一个偏好（直读
+       优先，失败照旧回退）；'cli' = 一律起 git 子进程（改造前的行为，出问题时的退路）。
+       两种可用的取值在行为上完全一样（'js' 只是把「我就要直读」说出来），差别只在
+       日志与排障时心里有数。这一轮只做后端读取与默认值，配置页的那一栏是 TODO
+       （79-globalconfig.js 目前还没有它，默认值 auto 就是老行为加一层兜底）。 */
+    gitDataMode: 'auto',
     /* 远端 Windows 主机的 Git Bash 路径（ssh:// 会话 + cmd 方言时的 transport 用）。
        空 = 自动发现。语义说明写在客户端配置页那半（79-globalconfig.js）。 */
     remoteBashPath: '',
@@ -136,6 +143,12 @@ function normalizeConfig(raw) {
   if (isStr(raw.initBranch)) out.initBranch = raw.initBranch.trim().slice(0, 120)
   out.cherryPickRecord = raw.cherryPickRecord === true
   if (isStr(raw.gitPath)) out.gitPath = cleanGitPath(raw.gitPath)
+  /* 直读开关（58-gitdata.js）：只认 auto / js / cli 三个词，别的拼法一律落回默认
+     auto —— 一个读不懂的值最坏的结果是「照旧能用」，不该是「把读关掉」。 */
+  if (isStr(raw.gitDataMode)) {
+    const mode = raw.gitDataMode.trim().toLowerCase()
+    out.gitDataMode = mode === 'js' || mode === 'cli' ? mode : 'auto'
+  }
   /* 远端 Windows 主机的 Git Bash 路径（11-remote.js 的 cmd 方言通道用）。空 =
      自动发现（where git 向上推 bin\bash.exe，WSL 存根拒绝）。与 gitPath 同一套
      清洗，另加 cmd 命令行的两样拒收：双引号与 %（见 cleanRemoteBashPath）。 */

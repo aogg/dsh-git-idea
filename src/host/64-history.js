@@ -70,7 +70,16 @@ function missingPanel(target, reason) {
   }
 }
 
+/* ── 身份读：先试进程内直读（58-gitdata.js），说不清才起那条 shell ──
+
+   这一步要的字段（branch / detached / upstream / ahead / behind / sequencer）直读都能
+   给，但 ahead/behind 要 rev-list、上游短名有歧义时要用 git 自己的缩写算法 —— 那些
+   情况 gitDataPanelIdentity 会返回 null（它的判据写在 58-gitdata.js 里：只回答与命令
+   行逐字段相同的那几种状态），于是下面的老路一个字节都不变。答上来时省掉整条
+   panelIdentityCommand（一个沙箱 shell + 里面两三个 git）。 */
 async function readPanelIdentity(input, target) {
+  const fast = await gitDataPanelIdentity(target, argsAt(input, target))
+  if (fast !== null) return fast
   const probe = await probeShell(input, panelIdentityCommand(target))
   const lines = probe.stdout.split('\n')
   const kind = lines.length > 0 ? lines[0] : ''

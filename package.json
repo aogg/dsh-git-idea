@@ -62,5 +62,8 @@
   ],
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "isomorphic-git": "1.44.19"
   }
 }

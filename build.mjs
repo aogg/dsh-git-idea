@@ -31,6 +31,10 @@ export const TARGETS = [
       'src/shared/fileops-rule.js',
       'src/host/11-remote.js',
       'src/host/50-graph.js',
+      /* 58 在 60 之前：它是「读少量 git 元数据」的抽象层，60-reads 的缓存、66-refs 的
+         引用表、64-history 的身份读都调它，而它自己不依赖它们（只依赖 10/11/70/72 里
+         的 sandboxFor / remotePartsOf / configCache / gitExe，那些都是函数调用期的依赖）。 */
+      'src/host/58-gitdata.js',
       'src/host/60-reads.js',
       'src/host/61-repos.js',
       'src/host/62-panel.js',
