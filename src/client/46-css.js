@@ -650,11 +650,14 @@ textarea.dsh-git-input{resize:vertical}
    透明色在浅色和深色底上都读得出来（取自 LANE_COLORS 里的 #22a06b / #d64545）。
 
    布局是左右对比：所有行放进一张表（dsh-git-dtable），左列旧行、右列新行，各带
-   自己的行号沟 —— 列宽由整张表按内容自动分，左右两列的边界才逐行对齐（每行各排
-   各的 flex 做不到：谁的内容长，边界就歪到谁那边）。hunk / meta / note 是一格
-   colspan=2 的整行（dsh-git-dfull）。词级高亮（dsh-git-dmiss）是行底色同色系更浓
-   的一档（.30 上下），底色跟半列走：左列红系、右列绿系。行尾回车符画成暗色 ⏎
-   （dsh-git-dcr）：裸 \r 在 white-space:pre 下是换行，永远不能进 DOM 文本。 */
+   自己的行号沟。表是真表格元素（table / tr / td），配 table-layout:fixed 与
+   colgroup 的两格各 50%：**两栏永远等宽**，列宽只由补丁那笔宽度账（55-diff.js 的
+   patchWidths，把整块宽度写在 dsh-git-diffwrap 的 width 上）定 —— 一边没有内容
+   （新增/删除整个文件、hunk 只落一侧）时，空的那半列跟着有内容那半同宽，不会塌
+   成一条缝。hunk / meta / note / 折叠条是一格 colspan=2 的整行（dsh-git-dfull）。
+   词级高亮（dsh-git-dmiss）是行底色同色系更浓的一档（.30 上下），底色跟半列走：
+   左列红系、右列绿系。行尾回车符画成暗色 ⏎（dsh-git-dcr）：裸 \r 在 white-space:pre
+   下是换行，永远不能进 DOM 文本。 */
 .dsh-git-diffview{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
 .dsh-git-diffhead{display:flex;align-items:center;gap:6px;row-gap:4px;flex-wrap:wrap;flex:none;padding:5px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
 /* 路径是这条头部最重要的一项：flex-basis 120px + min-width 80px，窄宽时它是把
@@ -670,11 +673,16 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-diffsec{display:flex;align-items:center;gap:8px;flex:none;padding:3px 8px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dsh-git-diff{flex:1;min-height:0;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:18px}
 .dsh-git-diffwrap{min-width:100%;width:max-content}
-.dsh-git-dtable{display:table;table-layout:auto;width:100%}
+/* 两栏等宽（用户反馈的那条：一边没内容时空白的那栏被压成一条缝）。table-layout:
+   fixed + colgroup 两格各 50%，列宽只由补丁那笔宽度账定（55-diff.js 的
+   patchWidths 把整块宽度写在容器的 width 上；容器更宽时这里的 min-width:100% 把
+   它兜到整宽，两列仍各半）。UA 样式要清掉：td 默认 1px 内边距、table 默认 2px
+   border-spacing，不清就会从「各半」里吃掉几像素。 */
+.dsh-git-dtable{display:table;table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0}
 .dsh-git-dline{display:table-row;height:18px}
-.dsh-git-dhalf{display:table-cell;white-space:pre;vertical-align:top}
+.dsh-git-dhalf{display:table-cell;padding:0;border:0;white-space:pre;vertical-align:top}
 .dsh-git-dhalf-old{border-right:1px solid var(--dsw-alias-border-l1)}
-.dsh-git-dfull{display:table-cell;white-space:pre;vertical-align:top}
+.dsh-git-dfull{display:table-cell;padding:0;border:0;white-space:pre;vertical-align:top}
 .dsh-git-dno{display:inline-block;width:44px;padding-right:8px;text-align:right;color:var(--dsw-alias-label-secondary);opacity:.6;-webkit-user-select:none;user-select:none}
 .dsh-git-dsign{display:inline-block;width:12px;color:var(--dsw-alias-label-secondary);-webkit-user-select:none;user-select:none}
 .dsh-git-dtext{padding-right:10px}
