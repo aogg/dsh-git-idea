@@ -1,3 +1,123 @@
+    /* ── 复制：提交详情里那两处（文件树一批路径 / 提交信息一段文本）──
+
+       「文件树复制」要的是**仓库绝对路径**，一行一个。git 给的永远是仓库内的相对
+       路径（分隔符 '/'），仓库根是另一份东西（面板当前在看的生效仓库，props.repoPath）。
+       拼接只有一条规矩：按仓库路径自己的分隔符接，不猜平台 —— POSIX 的 /code/x 接成
+       /code/x/a/b.js，Windows 的 D:\code\x 或 D:/code/x 接成 D:\code\x\a\b.js。文件
+       路径本身一个字节都不动（不转分隔符、不改大小写、不做编码），因为那是 git 的原话。
+
+       仓库路径为空（历史详情理论上一定有仓库，但别的调用方复用这个组件时不一定）时
+       退化成相对路径：宁可少一半信息，也不要拼出一条假绝对路径 —— 按钮的 title 会把
+       这件事说出来。 */
+    function repoPathSeparator(repoPath) {
+      return text(repoPath).indexOf('\\') >= 0 ? '\\' : '/'
+    }
+
+    /* 仓库根 + 一个 git 相对路径 = 绝对路径。只有分隔符的仓库根（POSIX 的 '/'）自己
+       就是那一层，不再补一个，否则 '//a/b.js' 这种三条斜杠会跑到剪贴板里。 */
+    function absoluteRepoPath(repoPath, filePath) {
+      const file = text(filePath)
+      if (file.length === 0) return ''
+      const repo = text(repoPath)
+      if (repo.length === 0) return file
+      const sep = repoPathSeparator(repo)
+      if (repo.replace(/[\\/]/g, '').length === 0) return repo.slice(-1) === sep ? repo + file : repo + sep + file
+      return repo.replace(/[\\/]+$/, '') + sep + file
+    }
+
+    /* 复制文本的行清单：一个文件一行，顺序就是传进来的顺序（调用方给的是文件树的
+       展示顺序），同一条路径只出现一次。空路径跳过（git 偶尔给空/缺字段的条目）。 */
+    function absolutePathLines(repoPath, files) {
+      const list = Array.isArray(files) ? files : []
+      const seen = {}
+      const out = []
+      for (let i = 0; i < list.length; i += 1) {
+        const one = text(list[i])
+        if (one.length === 0 || seen[one] === true) continue
+        seen[one] = true
+        out.push(absoluteRepoPath(repoPath, one))
+      }
+      return out
+    }
+
+    /* 提交信息的复制文本 = 详情框里显示的那段（标题 + 空行 + 正文，末尾空行去掉）：
+       屏幕上看到什么就复制什么，不再另算一份。 */
+    function fullCommitMessage(detail) {
+      if (detail == null) return ''
+      const body = text(detail.body)
+      return (text(detail.subject) + (body.length > 0 ? '\n\n' + body : '')).replace(/\n+$/, '')
+    }
+
+    /* 整棵文件树的文件路径，顺序就是**文件树的展示顺序**（同级目录按名字排、目录段
+       先于同级的文件，同 flattenTree 的走法）—— 但完全不管折叠：要复制的是「这个
+       文件树下的全部改动文件」，折起来只是画法，不该让复制的内容变少。目录条目
+       （git 把未跟踪目录折叠成一条 `name/`，data.dir）不是文件，不进来。 */
+    function treeFilePaths(node) {
+      const out = []
+      if (node == null || typeof node !== 'object') return out
+      const children = node.children != null && typeof node.children === 'object' ? node.children : {}
+      const keys = Object.keys(children).sort()
+      for (let i = 0; i < keys.length; i += 1) {
+        const sub = treeFilePaths(children[keys[i]])
+        for (let k = 0; k < sub.length; k += 1) out.push(sub[k])
+      }
+      const leaves = Array.isArray(node.leaves) ? node.leaves : []
+      for (let i = 0; i < leaves.length; i += 1) {
+        const leaf = leaves[i]
+        if (leaf == null || leaf.data == null || leaf.dir === true) continue
+        const path = text(leaf.data.path)
+        if (path.length > 0) out.push(path)
+      }
+      return out
+    }
+
+    /* ── 「复制」小件：两处共用同一个按钮 ──
+
+       按钮只有一句话，反馈也只有一句话：复制成功在按钮右边说「已复制」，1.8 秒后自己
+       收回去（切成另一条提交时也收回，上一份结果不再属于屏幕上任何东西）；失败走
+       copyTextToClipboard 的 onFailed，那句话说的是下一步（浏览器不给写剪贴板时，
+       人还能手动选中文本）。value 为空（没有文件 / 没有提交信息）时按钮禁用，title
+       里说清为什么 —— 一个按下去什么都不会发生的按钮，比一个置灰的按钮更让人困惑。 */
+    const COPY_NOTE_MS = 1800
+
+    function CopyButton(props) {
+      const [note, setNote] = React.useState(null)
+      const [clock] = React.useState(function () { return { id: null } })
+      const stopClock = function () {
+        if (clock.id != null) { clearTimeout(clock.id); clock.id = null }
+      }
+      React.useEffect(function () { return stopClock }, [])
+      const value = typeof props.value === 'string' ? props.value : ''
+      const disabled = props.disabled === true || value.length === 0
+      /* 复制对象换了（切提交、切选区）：上一条「已复制」不再说的是屏上这东西。 */
+      React.useEffect(function () { stopClock(); setNote(null) }, [value])
+      const flash = function (ok) {
+        stopClock()
+        const failText = text(props.failText)
+        setNote({
+          ok: ok === true,
+          text: ok === true ? '已复制' : (failText.length > 0 ? failText : '复制失败：浏览器拒绝了剪贴板'),
+        })
+        clock.id = setTimeout(function () { clock.id = null; setNote(null) }, COPY_NOTE_MS)
+      }
+      const click = function (event) {
+        if (event != null && typeof event.stopPropagation === 'function') event.stopPropagation()
+        if (disabled === true) return
+        copyTextToClipboard(value, function () { flash(true) }, function () { flash(false) })
+      }
+      return h('span', { className: 'dsh-git-copywrap' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-git-btn dsh-git-copybtn',
+          disabled: disabled,
+          title: disabled === true ? text(props.offTitle) : text(props.title),
+          onClick: click,
+        }, text(props.label)),
+        note == null ? null : h('span', {
+          className: 'dsh-git-copynote' + (note.ok === true ? '' : ' dsh-git-copynote-fail'),
+        }, note.text))
+    }
+
     function CommitDetail(props) {
       const detail = props.detail
       /* IDEA's empty right pane: the hint in the middle, and the state of the
@@ -57,17 +177,48 @@
       }
 
       const inBranches = detail.branches.length > 0 ? detail.branches.join('、') : '（没有分支引用此提交）'
-      const fullMessage = (detail.subject + (detail.body.length > 0 ? '\n\n' + detail.body : '')).replace(/\n+$/, '')
+      const fullMessage = fullCommitMessage(detail)
+      /* 复制的那份路径清单走整棵树（treeFilePaths）而不是 flat：折叠着的目录，它里面
+         的文件不在 flat 里，可要复制的是「这个文件树下的全部改动文件」—— 折叠只是
+         画法，不该改变复制的内容。顺序仍是文件树的展示顺序。 */
+      const copyPaths = absolutePathLines(props.repoPath, treeFilePaths(tree))
+      const repoPath = text(props.repoPath)
 
       return h('div', { className: 'dsh-git-detail' },
-        h('div', { className: 'dsh-git-group-title' }, String(detail.files.length) + ' 个文件'),
+        /* 标题行：左边是既有的「N 个文件」（字号与边距一个字没动），右边挂复制键。 */
+        h('div', { key: 'head', className: 'dsh-git-group-head' },
+          h('span', { key: 't', className: 'dsh-git-group-title' }, String(detail.files.length) + ' 个文件'),
+          h(CopyButton, {
+            key: 'copy',
+            value: copyPaths.join('\n'),
+            label: '复制路径',
+            disabled: copyPaths.length === 0,
+            offTitle: '这个提交没有改动文件，没有可复制的路径',
+            title: repoPath.length === 0
+              ? '复制 ' + String(copyPaths.length) + ' 个改动文件的路径（一行一个；拿不到仓库根，这里给的是仓库内相对路径）'
+              : '复制 ' + String(copyPaths.length) + ' 个改动文件的绝对路径（一行一个）',
+            failText: '复制失败：浏览器拒绝了剪贴板（可展开文件树手动选中路径）',
+          })),
         fileRows,
-        h('div', { className: 'dsh-git-info' },
-          h('div', { className: 'dsh-git-hash' }, detail.hash),
-          h('div', { className: 'dsh-git-dim' }, detail.author + ' <' + detail.email + '>'),
-          h('div', { className: 'dsh-git-dim' }, detail.date.replace('T', ' ').slice(0, 16)),
-          h('div', { className: 'dsh-git-dim' }, '所在分支：' + inBranches),
-          h('div', { className: 'dsh-git-msg' }, fullMessage)))
+        h('div', { key: 'info', className: 'dsh-git-info' },
+          h('div', { key: 'hash', className: 'dsh-git-hash' }, detail.hash),
+          h('div', { key: 'who', className: 'dsh-git-dim' }, detail.author + ' <' + detail.email + '>'),
+          h('div', { key: 'when', className: 'dsh-git-dim' }, detail.date.replace('T', ' ').slice(0, 16)),
+          h('div', { key: 'branches', className: 'dsh-git-dim' }, '所在分支：' + inBranches),
+          /* 提交信息块的抬头：「提交信息」+ 复制键。按钮在正文上方的独立一行，
+             不压在文本上；窄窗时整行跟着换行，正文宽度不受影响。 */
+          h('div', { key: 'msghead', className: 'dsh-git-msghead' },
+            h('span', { key: 'l', className: 'dsh-git-group-title' }, '提交信息'),
+            h(CopyButton, {
+              key: 'copy',
+              value: fullMessage,
+              label: '复制信息',
+              disabled: fullMessage.length === 0,
+              offTitle: '这个提交没有提交信息，没有可复制的文本',
+              title: '复制提交信息（标题正文，与下面框里的文本一致）',
+              failText: '复制失败：浏览器拒绝了剪贴板（可手动选中提交信息复制）',
+            })),
+          h('div', { key: 'msg', className: 'dsh-git-msg' }, fullMessage)))
     }
 
     /* ── 选区视图：多选且连续时，详情栏的「n 条提交合并视图」 ──
@@ -84,6 +235,9 @@
       const reply = props.reply
       const files = reply != null && reply.ok === true && Array.isArray(reply.files) ? reply.files : null
       const rows = []
+      /* 合并视图的文件树复制（与单提交详情同一套规矩：仓库根 + 全部改动文件，一行
+         一个）。树建不起来（还没有答复）时是空清单，按钮自然置灰。 */
+      let copyPaths = []
       if (files !== null) {
         const entries = []
         for (let i = 0; i < files.length; i += 1) {
@@ -94,6 +248,7 @@
         const tree = buildTree(entries)
         /* 末位 false：文件树不压扁，每个目录段独立一行（与单提交详情同一条规矩）。 */
         const flat = flattenTree(tree, 0, '@files', props.collapsed, [], '@files', false)
+        copyPaths = absolutePathLines(props.repoPath, treeFilePaths(tree))
         /* 右键挂点：rev 是 selSpan.head（整段最新一条）—— 与本地比较 / 从修订中
            获取都取这一版；拣选由面板对整份 multiSel 做（旧的先落）。 */
         const ctxOf = typeof props.onFileContext === 'function'
@@ -140,7 +295,19 @@
             onClick: function () { if (typeof props.onExit === 'function') props.onExit() },
           }, '退出合并视图')),
         files !== null
-          ? [h('div', { key: 't', className: 'dsh-git-group-title' }, String(files.length) + ' 个文件（合计）'), rows]
+          ? [h('div', { key: 't', className: 'dsh-git-group-head' },
+              h('span', { key: 'l', className: 'dsh-git-group-title' }, String(files.length) + ' 个文件（合计）'),
+              h(CopyButton, {
+                key: 'copy',
+                value: copyPaths.join('\n'),
+                label: '复制路径',
+                disabled: copyPaths.length === 0,
+                offTitle: '这段提交没有改动文件，没有可复制的路径',
+                title: text(props.repoPath).length === 0
+                  ? '复制 ' + String(copyPaths.length) + ' 个改动文件的路径（一行一个；拿不到仓库根，这里给的是仓库内相对路径）'
+                  : '复制 ' + String(copyPaths.length) + ' 个改动文件的绝对路径（一行一个）',
+                failText: '复制失败：浏览器拒绝了剪贴板（可展开文件树手动选中路径）',
+              })), rows]
           : h('div', { className: 'dsh-git-dim', style: { padding: '6px' } },
               reply != null && reply.ok !== true
                 ? (text(reply.stderr).length > 0 ? text(reply.stderr) : '读不到这段提交的合计改动')

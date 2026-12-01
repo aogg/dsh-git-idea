@@ -326,6 +326,20 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-error{color:var(--dsw-alias-state-error-primary)}
 .dsh-git-ok{color:var(--dsw-alias-state-success-primary)}
 .dsh-git-group-title{color:var(--dsw-alias-label-secondary);font-size:10px;text-transform:uppercase;letter-spacing:.04em;padding:2px 0}
+/* 「N 个文件」那一行 + 右边那颗复制键（52-detail.js 的 CopyButton）：标题行改成
+   flex，标题自己的字号/内边距/大写策略一个字没动，只是多了一格放按钮。 */
+.dsh-git-group-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.dsh-git-group-head .dsh-git-group-title{flex:1 1 auto;min-width:0}
+/* 复制小件：按钮 + 右边一句结果（「已复制」1.8 秒后自己收回）。wrap 是 inline-flex，
+   按钮 flex:none（反馈出现/消失时按钮不跟着挪），反馈文字自己可缩可折行 —— 失败那
+   句话有二十多个字，窄窗里让它折成两行，不许撑宽标题行、更不许溢出到边上。 */
+.dsh-git-copywrap{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0}
+.dsh-git-copybtn{white-space:nowrap;flex:none}
+.dsh-git-copynote{flex:0 1 auto;min-width:0;font-size:10px;line-height:1.3;color:var(--dsw-alias-state-success-primary);white-space:normal;overflow-wrap:anywhere}
+.dsh-git-copynote-fail{color:var(--dsw-alias-state-error-primary)}
+/* 提交信息块的抬头：「提交信息」+ 复制键。独立一行在正文上方（不压在 .dsh-git-msg
+   上），窄窗时整行跟着换行，正文宽度与最大高度都不受影响。 */
+.dsh-git-msghead{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px}
 .dsh-git-mono{font-family:ui-monospace,monospace}
 .dsh-git-pane{padding:10px}
 .dsh-git-setup{flex:1;display:flex;flex-direction:column;gap:10px;padding:16px 20px;overflow:auto}

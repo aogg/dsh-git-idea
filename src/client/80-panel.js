@@ -7695,6 +7695,9 @@
               span: selSpan,
               reply: rangeNow,
               collapsed: collapsed,
+              /* 文件树复制要的仓库根：历史详情只显示生效仓库的历史，所以前缀就是它
+                 （52-detail.js 的 absoluteRepoPath 按它拼绝对路径）。 */
+              repoPath: effectiveRepo,
               selectedKey: selectedKey,
               onToggle: toggle,
               onSelect: function (key) { setSelectedKey(key) },
@@ -7716,6 +7719,8 @@
             })
           : h(CommitDetail, {
               detail: detail, collapsed: collapsed, selectedKey: selectedKey,
+              /* 同上：文件树复制键的绝对路径前缀 = 面板当前在看的仓库。 */
+              repoPath: effectiveRepo,
               onToggle: toggle, onSelect: function (key) { setSelectedKey(key) },
               /* A file in a commit is the commit's own read: same path, but the
                  two states are that commit and its first parent. */
