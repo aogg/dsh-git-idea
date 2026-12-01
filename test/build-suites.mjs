@@ -56,6 +56,7 @@ export const SUITES = [
   ['gp99-body.mjs', 'gp99-diffall-partial-test.mjs'],
   ['gp105-diffcols-body.mjs', 'gp105-diff-cols-test.mjs'],
   ['gp106-detail-copy-body.mjs', 'gp106-detail-copy-test.mjs'],
+  ['gp107-clock-visibility-body.mjs', 'gp107-clock-visibility-test.mjs'],
   ['bench-body.mjs', 'bench.mjs'],
   ['bench-branch-body.mjs', 'bench-branch.mjs'],
 ]

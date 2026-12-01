@@ -3161,6 +3161,58 @@
         done()
       }
 
+      /* ── 一次身份读，两个发起者：同一拍里只问一次 ──
+
+         `git/panel quick` 的两个发起者是 loadWork（换仓库 / 切页签 / 一次 bump 之后的
+         常规读路）和下面「面板成为屏上的那块面」那段（重开面板时的 flush + 补读）。
+         重开面板时两条 effect 在同一个提交里跑：前者因为 freshAt 变了、后者因为
+         props.active 变了。同一拍两问同一件事，答案还一样 —— 真机上每开一次变更页就
+         多一次 0.1–0.4s 的往返（经代理时更贵）。
+
+         合并只吃「多余的那一份」，顺序口径一点不动：答复仍然是**先**到的身份、整树读
+         仍然由调用方在它落地之后自己发（loadWork 的 then 里那一句），所以「先身份后整
+         树」照旧，整树读该怎么延后就怎么延后。
+
+         ── 只合并**在飞**的那一条，不缓存落地的答复 ──
+
+         落地答复不进复用池，理由是两次实测踩到的坑：它可能是某次 flush **之前**算出来
+         的，而复用它就等于把 flush 要修掉的旧账原样留下 ——
+           · 重开面板那一拍（openBox 先发 flush）若复用上一次开面板的旧答复，身份校正
+             等于没做；
+           · 会话完成那一刷（92-chip.js：git/flush + bump）若复用 1 秒前的答复，↑ 的
+             待推送数就停在旧值 —— gp52 的「完成刷新」当场红给你看。
+         所以 fresh（前面刚 flush 过的请求，openBox 那条）一条都不复用；普通读路也只
+         等**同一拍里在飞**的那条（key 与 epoch 都对得上），它一定发出在这条请求的
+         前一刻、比重新发一次只新不旧。 */
+      const [identBox] = React.useState(function () {
+        return { pending: null, pendingKey: '', pendingEpoch: -1 }
+      })
+      const readIdentity = function (request, fresh) {
+        const wanted = fresh === true
+        const key = request.repo === undefined ? '\u0000' + sessionId : request.repo
+        const epoch = repoEpoch(request.repo === undefined ? '' : request.repo, sessionId)
+        /* 常规读路（loadWork）：同一拍里已经有这条仓库、这个 epoch 的身份读在飞 ——
+           等它，不再发一份。 */
+        if (wanted !== true && identBox.pending != null
+          && identBox.pendingKey === key && identBox.pendingEpoch === epoch) {
+          return identBox.pending
+        }
+        const asked = callHost('git/panel', Object.assign({ quick: true }, request))
+        /* 登记与清账挂在这条链上，答复原样（失败也原样）交回调用方：这里只管「谁在
+           飞」，不替调用方决定一次失败该不该说 —— 各自的失败口径不动。 */
+        const settled = asked.then(function (data) {
+          if (identBox.pending === settled) identBox.pending = null
+          return data
+        }, function (failure) {
+          if (identBox.pending === settled) identBox.pending = null
+          throw failure
+        })
+        identBox.pending = settled
+        identBox.pendingKey = key
+        identBox.pendingEpoch = epoch
+        return settled
+      }
+
       /* Identity first, working tree after. The identity answer is what decides
          whether this path is a repository at all, so waiting for `git status`
          before drawing anything made every switch to an unused workspace feel
@@ -3170,7 +3222,7 @@
         const request = base(repo)
         const asked = request.repo === undefined ? '' : request.repo
         const epoch = repoEpoch(asked, sessionId)
-        callHost('git/panel', Object.assign({ quick: true }, request)).then(function (data) {
+        readIdentity(request, false).then(function (data) {
           /* A mutation since this read started makes the answer describe the
              repository before it — see repoEpoch. */
           if (epoch !== repoEpoch(asked, sessionId)) { settleRefresh(); return }
@@ -3267,7 +3319,13 @@
          （tags，几十微秒），再补一次 0.1–0.4s 的身份读把 work.ahead 校正回来。图、
          作者、refs、整树读的缓存一格不动 —— 重开面板照旧接近零成本，只有那个必须
          新鲜的数字重新问了一遍。开着的期间切仓库也算一次「成为」（新仓库同名格
-         同样作废）；在飞期间的一次变更（repoEpoch）照旧让迟到的答复作废。 */
+         同样作废）；在飞期间的一次变更（repoEpoch）照旧让迟到的答复作废。
+         ── 与 loadWork 合成一次 ——
+         这一拍里 loadWork 也会发一条自己的身份读（freshAt 变了，见上面那个 effect），
+         两条原本是两次同样的往返。现在这条先发（effect 声明在 loadWork 那条之前），
+         loadWork 那条经 readIdentity(request, false) 直接等在飞的那一份 —— 于是只剩
+         一次往返。反方向不行：这条要的是 flush 之后的新账，复用任何更早发出的答复都
+         等于没 flush（见 readIdentity 那段注释）。 */
       const [openBox] = React.useState(function () { return { flushedFor: null } })
       React.useEffect(function () {
         if (props.active !== true) { openBox.flushedFor = null; return undefined }
@@ -3278,7 +3336,7 @@
         const asked = request.repo === undefined ? '' : request.repo
         const epoch = repoEpoch(asked, sessionId)
         callHost('git/flush', Object.assign({ tags: ['panel-ident', 'branches'] }, request)).catch(function () {})
-        callHost('git/panel', Object.assign({ quick: true }, request)).then(function (data) {
+        readIdentity(request, true).then(function (data) {
           if (data == null || data.ok !== true) return
           if (epoch !== repoEpoch(asked, sessionId)) return
           setWork(data)
@@ -4900,16 +4958,76 @@
         readChanges()
       }, [props.active, props.ready])
 
-      /* ── the whole tree, on a clock ──
+      /* ── 整棵树的那只时钟，只在有人看的时候走 ──
 
          Nothing else notices a file that was clean and has just been modified,
          or a new file in a directory with nothing changed in it. That read is
          seconds on a slow mount, so it happens while the changes tab is the thing
-         on screen and nowhere else. */
+         on screen and nowhere else.
+
+         ── 为什么必须门控「页面藏没藏」──
+
+         过去的判据只有「仓库能读 + 面板开着 + 停在变更页」：浏览器切到后台、标签页
+         压在别的窗口底下，这只钟照走，每 `fullReadGapMs(treeCost)`（至少 30 秒、最
+         多 5 分钟）一轮。一轮不是一个请求：reloadChanges 先发 git/flush，bump 之后
+         又带起身份读 + 整树读，再捎上 refs / 作者 / 图 / 命令页那几次重读 —— 真机
+         实测一轮 6 个 RPC。挂机 10 分钟 = 20 轮 ≈ 120 次往返，换来的是一块没人看着
+         的屏；读者经代理访问时，一次往返的价钱还要再乘一遍。
+
+         所以：页面藏着就不响（判据复用 30-watch.js 的 livePageHidden —— 同一个口径，
+         watcherTick 也是这么判的）。回前台补一次（下一条 effect，只听
+         visibilitychange，不排任何定时器）。
+
+         ── 为什么没把「整树」收敛成「屏上那几条路径」──
+
+         这只钟唯一的活就是发现**屏上还没有的行**：本来干净、刚刚被改的文件，或者
+         一个干净目录里新出现的文件。路径读（pathsOfInterest 那套）按定义只回答它被
+         问到的那几条路径，新的脏路径它永远看不见 —— 把它挂在这只钟上，等于每轮花一
+         次往返把屏上已经知道的事再确认一遍，而这一问早就有人问了：30-watch.js 的深
+         签名 tick（entry.paths 来自 setWatchPaths，路径就是屏上那些），它同样在页面
+         藏着时跳过。屏上那几条路径的「读完就收窄」也已经在用着（一次 bump 之后问
+         0.3s，整树 8–10s，见 readChanges）。所以这里保留整树读、把门控做在它身上：
+         收敛做不到（收敛了这只钟就没有意义），门控做得到，代价也全在门控上。
+         另一个事实：真的挂机回来，落地的是**一次**整树读，而不是攒下的那二十次。 */
       React.useEffect(function () {
         if (!repoOk || props.ready !== true || props.active !== true || tab !== 'changes') return undefined
-        return timerOf().interval(function () { reloadChanges() }, fullReadGapMs(treeCost))
+        return timerOf().interval(function () {
+          /* 藏着的这一响不读：欠的那一次由下面「回前台」那条补（补完就不再欠）。 */
+          if (livePageHidden() === true) return
+          reloadChanges()
+        }, fullReadGapMs(treeCost))
       }, [appliedRepo, repoOk, props.active, props.ready, tab, treeCost])
+
+      /* ── 回前台补一次：同一只时钟的欠账，不是第二只时钟 ──
+
+         藏起来的这段时间里上面那只钟没响，而「干净文件刚被改」只有整树读看得见 ——
+         不补就等于这段时间什么都没发生。补的方式照抄时钟的那一响（reloadChanges：
+         flush 之后整树读一次），但只在**真的欠着**的时候补：距上一次整树读还没到一个
+         fullReadGapMs（treeReadDue），说明这一响本来也还没到，切出去三秒又切回来的
+         前台往返不该换来一次 8–10s 的整树读 —— 那正是门控要省下的东西。
+         已经有一次读在飞（treeCountReading）时也不叠：落地的就是眼下的账，再发一份
+         只是把同一条通道排长。
+         监听挂在面板自己的 document 上，随 effect 拆（不占插件生命周期，也不新增
+         定时器：一次可见性跳变 = 一次判断，多数情况下连一个请求都不发）。 */
+      React.useEffect(function () {
+        if (!repoOk || props.ready !== true || props.active !== true || tab !== 'changes') return undefined
+        const node = panelNode
+        const doc = node != null && node.ownerDocument != null
+          ? node.ownerDocument
+          : (typeof document !== 'undefined' && document != null ? document : null)
+        if (doc == null || typeof doc.addEventListener !== 'function') return undefined
+        const onVisible = function () {
+          if (doc.hidden === true) return
+          const snapshot = panelBox.status
+          if (snapshot == null || snapshot.ok !== true) return
+          const repo = treeKey(snapshot, appliedRepo)
+          if (treeReadDue(repo) !== true) return
+          if (treeCountReading(repo) === true) return
+          reloadChanges()
+        }
+        doc.addEventListener('visibilitychange', onVisible)
+        return function () { doc.removeEventListener('visibilitychange', onVisible) }
+      }, [appliedRepo, repoOk, props.active, props.ready, tab])
 
       /* ── 多选的变更分组：每个选中仓库一份工作区快照 ──
 
