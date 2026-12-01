@@ -649,15 +649,16 @@ textarea.dsh-git-input{resize:vertical}
    底色用固定 rgba 而不是主题令牌：主题里没有「淡绿的一块」这种令牌，而 14% 的
    透明色在浅色和深色底上都读得出来（取自 LANE_COLORS 里的 #22a06b / #d64545）。
 
-   布局是左右对比：所有行放进一张表（dsh-git-dtable），左列旧行、右列新行，各带
-   自己的行号沟。表是真表格元素（table / tr / td），配 table-layout:fixed 与
-   colgroup 的两格各 50%：**两栏永远等宽**，列宽只由补丁那笔宽度账（55-diff.js 的
-   patchWidths，把整块宽度写在 dsh-git-diffwrap 的 width 上）定 —— 一边没有内容
-   （新增/删除整个文件、hunk 只落一侧）时，空的那半列跟着有内容那半同宽，不会塌
-   成一条缝。hunk / meta / note / 折叠条是一格 colspan=2 的整行（dsh-git-dfull）。
-   词级高亮（dsh-git-dmiss）是行底色同色系更浓的一档（.30 上下），底色跟半列走：
-   左列红系、右列绿系。行尾回车符画成暗色 ⏎（dsh-git-dcr）：裸 \r 在 white-space:pre
-   下是换行，永远不能进 DOM 文本。 */
+   布局是左右对比，两种档：**不折行档（默认）= 两个 pane**（.dsh-git-diff-panes），
+   左右各一个独立滚动容器，各 50% 宽，行流按半列铺进各自的 pane（见下面那段注释）；
+   **折行档 = 一张表**（.dsh-git-dtable），行高由内容定、整行横跨两列，整块一个滚动
+   容器。两种档的两栏都**永远等宽**：宽度只由补丁那笔宽度账（55-diff.js 的
+   patchWidths）定，与「哪边有内容」无关 —— 一边没有内容（新增/删除整个文件、hunk
+   只落一侧）时空的那栏跟着有内容那栏同宽，不会塌成一条缝。hunk / meta / note /
+   折叠条是一整行（pane 档在左 pane 带文字、右 pane 同高留底；表格档是一格
+   colspan=2 的 dsh-git-dfull）。词级高亮（dsh-git-dmiss）是行底色同色系更浓的一档
+   （.30 上下），底色跟半列走：左列红系、右列绿系。行尾回车符画成暗色 ⏎
+   （dsh-git-dcr）：裸 \r 在 white-space:pre 下是换行，永远不能进 DOM 文本。 */
 .dsh-git-diffview{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
 .dsh-git-diffhead{display:flex;align-items:center;gap:6px;row-gap:4px;flex-wrap:wrap;flex:none;padding:5px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
 /* 路径是这条头部最重要的一项：flex-basis 120px + min-width 80px，窄宽时它是把
@@ -671,13 +672,34 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-diffbody{flex:1;display:flex;flex-direction:column;min-height:0}
 .dsh-git-diffsec-wrap{flex:1;display:flex;flex-direction:column;min-height:0}
 .dsh-git-diffsec{display:flex;align-items:center;gap:8px;flex:none;padding:3px 8px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1)}
-.dsh-git-diff{flex:1;min-height:0;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:18px}
+.dsh-git-diff{flex:1;min-height:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:18px}
+/* 表格档（折行 / 全部差异页）：整块一个滚动容器（折行档内容 100% 宽、长词在栏内折，
+   见 .dsh-git-diffwrap-wrap；全部差异页按两栏那笔宽度账铺开，超宽时组内横向滚动）。 */
+.dsh-git-diff-wrap{overflow:auto}
+/* ── 单文件差异（不折行）：两栏各自滚动 ──
+   用户要求：「左边不能整体横向滚动，可以单边横向滚动，另一边同步跟上，起码两个滚动条」。
+   所以不折行档把行流拆成两个 pane：各 50% 宽、各自 overflow:auto —— 每个 pane 各有
+   一条横向滚动条和一条纵向滚动条，JS（55-diff.js 的 syncDiffPanes）把 scrollLeft /
+   scrollTop 同步到另一栏，滚哪一边两栏一起走。两 pane 都是「撑满 .dsh-git-diff 的
+   视口高」的滚动容器，所以两条横向滚动条永远贴在视图底部，不用滚到底才看得见。
+   两 pane 等宽靠 flex:1 1 0（基准 0，不按内容分）；内容宽由 dsh-git-dpane-wrap 的
+   width 钉死（55-diff.js 的 patchWidths：一栏装得下最宽的那一行，两侧写同一个数）——
+   两栏的横向滚动范围因此一致，一边整段空着也一样（空侧不塌）。 */
+.dsh-git-diff-panes{display:flex;overflow:hidden}
+.dsh-git-dpane{flex:1 1 0;min-width:0;overflow:auto;overscroll-behavior:contain}
+.dsh-git-dpane-wrap{min-width:100%}
+.dsh-git-dsplit{flex:none;width:1px;background:var(--dsw-alias-border-l1)}
+/* pane 档里「行自己就是那一半」：display 必须是 block（基类的 table-row /
+   table-cell 是折行档的表格用的），分隔线改为两 pane 之间那条 1px 的 dsplit。
+   两条都带 pane 前缀，压过基类，不依赖本文件里的先后。 */
+.dsh-git-dpane .dsh-git-drow{display:block;height:18px;line-height:18px;white-space:pre;box-sizing:border-box}
+.dsh-git-dpane .dsh-git-dhalf{display:block;border-right:0}
 .dsh-git-diffwrap{min-width:100%;width:max-content}
-/* 两栏等宽（用户反馈的那条：一边没内容时空白的那栏被压成一条缝）。table-layout:
-   fixed + colgroup 两格各 50%，列宽只由补丁那笔宽度账定（55-diff.js 的
-   patchWidths 把整块宽度写在容器的 width 上；容器更宽时这里的 min-width:100% 把
-   它兜到整宽，两列仍各半）。UA 样式要清掉：td 默认 1px 内边距、table 默认 2px
-   border-spacing，不清就会从「各半」里吃掉几像素。 */
+/* 折行档的表。两栏等宽（用户反馈的那条：一边没内容时空白的那栏被压成一条缝）：
+   table-layout:fixed + colgroup 两格各 50%，列宽只由补丁那笔宽度账定（55-diff.js 的
+   patchWidths；容器更宽时这里的 min-width:100% 把它兜到整宽，两列仍各半）。UA 样式
+   要清掉：td 默认 1px 内边距、table 默认 2px border-spacing，不清就会从「各半」里
+   吃掉几像素。不折行档不用这张表（那是两个 pane，行是 div，见上面那段注释）。 */
 .dsh-git-dtable{display:table;table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0}
 .dsh-git-dline{display:table-row;height:18px}
 .dsh-git-dhalf{display:table-cell;padding:0;border:0;white-space:pre;vertical-align:top}

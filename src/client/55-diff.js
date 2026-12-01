@@ -497,13 +497,15 @@
       return cols
     }
 
-    /* 一整段补丁渲染成两栏后，每一栏至少要多宽：{ chars: 字符格数, px: 定宽像素 }。
+    /* 一整段补丁渲染成两栏后，**每一栏**至少要多宽：{ chars: 字符格数, px: 定宽像素 }。
        左右两半各算各的，最后取较大者 —— 一栏要同时装得下「左半最宽的行」和「右半
-       最宽的行」；一边空着时它的那一侧就是 0，宽度由有内容的那侧定，空的半列跟着
-       它同宽（不再塌）。
+       最宽的行」；一边空着时它的那一侧就是 0，宽度由有内容的那侧定，空的那栏跟着
+       它同宽（不再塌）。两 pane 各 50%，所以两个 pane 的 wrap 都写这同一个数：两栏
+       的横向滚动范围因此严格一致，同步 scrollLeft 才完整（差一截的话，滚到头会一边
+       先停、另一边被拽回来）。
 
        options: pick（行选择框在左半）、blame（注解窄条在右半）、no（显示行号，
-       隐藏行号时行号沟不存在）。 */
+       隐藏行号时行号沟不存在）、span（整行行横穿两栏 = 表格档，宽度折半计入）。 */
     function patchWidths(model, options) {
       const opts = options == null ? {} : options
       const rows = Array.isArray(model) ? model : []
@@ -534,11 +536,28 @@
       if (opts.pick === true) px = base + DIFF_PICK_PX
       if (opts.blame === true && base + DIFF_BLAME_PX > px) px = base + DIFF_BLAME_PX
       let chars = leftChars > rightChars ? leftChars : rightChars
-      /* 跨两列的整行（hunk / meta / note / 折叠条）折半计入：它横穿两栏，一条 N 格
-         的行半栏 N/2 格就装得下。 */
-      const half = Math.ceil(fullChars / 2)
-      if (half > chars) chars = half
+      /* 整行行（hunk / meta / note / 折叠条）。两 pane 档它只画在**左 pane**（右 pane
+         只留同高的底，见 PatchBody 里的注释），所以一栏要装得下它**整条** —— 折半那一
+         栏会把 meta 行的路径切掉一半。表格档（折行 / 全部差异页）它横穿两栏，折半就
+         够（opts.span）。 */
+      if (opts.span === true) {
+        const half = Math.ceil(fullChars / 2)
+        if (half > chars) chars = half
+      } else if (fullChars > chars) chars = fullChars
       return { chars: chars, px: px }
+    }
+
+    /* ── 两栏各自滚动，另一边同步跟上 ──
+
+       不折行档是两个 pane（各 50%），每边都是自己的滚动容器：横向各一条滚动条、纵向
+       也各一条。谁滚了就把 scrollTop / scrollLeft 搬到另一边 —— 值相等时不再写，被写
+       的那一边因此不会再往回写，事件链自然止住（59-merge.js 的 mergeSyncPanes 是同
+       一个读法，那边是三栏）。纵向也同步：两 pane 的行高与 pad 完全一样，同步之后
+       同一行天然落在同一水平线上。 */
+    function syncDiffPanes(source, target) {
+      if (source == null || target == null) return
+      if (target.scrollTop !== source.scrollTop) target.scrollTop = source.scrollTop
+      if (target.scrollLeft !== source.scrollLeft) target.scrollLeft = source.scrollLeft
     }
 
     function PatchBody(props) {
@@ -553,6 +572,12 @@
       /* hideFileMeta：聚合页用（见 FILE_META_PREFIX 那段注释）。过滤在配对之前做，
          行模型与行号都不受影响 —— 那几行本来就不带编号。 */
       const hideFileMeta = props.hideFileMeta === true
+      /* flat：「一页看全部差异」（55b-diffall.js）的补丁。那一页没有固定高度的滚动
+         容器 —— 整页（.dsh-git-dallbody）就是视口，每个补丁按内容长高。两 pane 的
+         两套滚动条是「贴视口底部的独立滚动」这一层的读法：没有视口就没有它，而且
+         内容等于高度时横向滚动条又会撑出十几像素的竖向溢出（滚动条的经典回授），
+         所以那一档仍走表格：一张表、整块一个滚动容器，与这一轮改动前逐字节一样。 */
+      const flat = props.flat === true
       const paired = useMemo(function () {
         const rows = pairRows(diffRows(props.patch), showCr)
         if (hideFileMeta !== true) return rows
@@ -628,42 +653,94 @@
       /* 两栏等宽的账（口径见 patchWidths 上面那段注释）：只由内容定，与「哪边有
          内容」无关 —— 一侧空着时空的半列也跟着有内容那侧同宽。折行档不用它。 */
       const widths = useMemo(function () {
-        return patchWidths(model, { pick: pick, blame: props.blame != null, no: view.no === true })
-      }, [model, pick, props.blame != null, view.no])
+        return patchWidths(model, {
+          pick: pick, blame: props.blame != null, no: view.no === true,
+          /* 表格档（折行 / 全部差异页）的整行行横穿两栏，宽度折半计入。 */
+          span: wrap === true || flat === true,
+        })
+      }, [model, pick, props.blame != null, view.no, wrap, flat])
 
       /* 自动换行时行高不定（19px 的整数倍假设破产），虚拟窗口整体让位：全量渲染。
          补丁本身有展示上限（6000 行 / 400KB），全量的 DOM 是封顶的。 */
       const winRaw = useVirtualWindow('diff:' + props.id, wrap === true ? 0 : model.length, DIFF_ROW_H)
       const win = wrap === true ? { first: 0, last: model.length } : winRaw
-      const shown = []
+
+      /* ── 两 pane 的节点（只有不折行档有）──
+         ref 回调必须是稳定身份（12-window.js 的 attach 同一个理由）：每趟渲染换一个
+         函数，React 会先把旧节点 detach 再 attach 新节点，中间那次量高就白做了。
+         虚拟窗口挂在右 pane（scrollNodes 只装一个节点），两 pane 的几何由结构保证
+         一致（同一个 wrap 宽、同一批行高、pad 也一样），量哪一边都是同一份答案。 */
+      const [paneBox] = React.useState(function () { return { old: null, next: null } })
+      const attachOld = useCallback(function (node) { paneBox.old = node }, [])
+      const attachNext = useCallback(function (node) { paneBox.next = node; win.attach(node) }, [win.attach])
+      /* 谁滚了谁当源：同步另一 pane，再复量一次窗口（复量读的是右 pane 的
+         scrollTop —— 那一步的同步已经把它写成同一个值了）。 */
+      const scrollPane = function (side) {
+        return function () {
+          if (side === 'old') syncDiffPanes(paneBox.old, paneBox.next)
+          else syncDiffPanes(paneBox.next, paneBox.old)
+          win.measure()
+        }
+      }
+
+      /* ── 一行两半的内容 ──
+         折行档（一张表的两列）与不折行档（两个 pane）共用这一份 —— 两种档只是外壳
+         不同（td 还是 div、一张表还是两个滚动容器），行里的东西一样。左半：选择框、
+         记号、正文、行号；右半：行号、blame 窄条、记号、正文。行号与记号格都挂行号
+         菜单：隐藏行号后右键记号还在。 */
+      const halfKids = function (row, side, prefix, rowBox) {
+        const cell = side === 'old' ? row.left : row.right
+        const out = []
+        if (side === 'old') {
+          /* 行数固定的选择框槽位（上下文行留空槽）：有框和没框的行，文字起点对齐。 */
+          out.push(pick !== true ? null : h('span', { key: 'pk', className: 'dsh-git-dpick' }, rowBox))
+          out.push(h('span', { key: 'sg', className: 'dsh-git-dsign', onContextMenu: props.onGutterMenu }, cell.sign))
+          out.push(h('span', { key: 'tx', className: 'dsh-git-dtext' }, cellChildren(cell, view, prefix)))
+          out.push(view.no === true
+            ? h('span', { key: 'no', className: 'dsh-git-dno', onContextMenu: props.onGutterMenu }, cell.no)
+            : null)
+          return out
+        }
+        out.push(view.no === true
+          ? h('span', { key: 'no', className: 'dsh-git-dno', onContextMenu: props.onGutterMenu }, cell.no)
+          : null)
+        out.push(props.blame != null ? blameCell(blameMap, cell.no, prefix) : null)
+        out.push(h('span', { key: 'sg', className: 'dsh-git-dsign', onContextMenu: props.onGutterMenu }, cell.sign))
+        out.push(h('span', { key: 'tx', className: 'dsh-git-dtext' }, cellChildren(cell, view, prefix)))
+        return out
+      }
+
+      /* 未更改片段的折叠条（一整行一只按钮）。 */
+      const foldButton = function (row) {
+        return h('button', {
+          key: 'fb', type: 'button', className: 'dsh-git-dfold',
+          title: row.open === true
+            ? '收起这 ' + String(row.count) + ' 行未更改的内容（再点展开条恢复）'
+            : '展开这 ' + String(row.count) + ' 行未更改的内容',
+          onClick: function () {
+            setExpandedRuns(function (previous) {
+              const next = Object.assign({}, previous)
+              if (next[row.at] === true) delete next[row.at]
+              else next[row.at] = true
+              return next
+            })
+          },
+        }, row.text)
+      }
+
+      /* ── 窗口内的行，连同它们那两只框 ──
+         行选择（每一处改动一只框）与整段选择（hunk 头一只框）先收好：折行的表格档
+         把它们铺进两列 td，不折行档把左右两半分别铺进两个 pane —— 两种外壳读同一
+         份清单。 */
+      const items = []
       for (let i = win.first; i < win.last; i += 1) {
         const row = model[i]
+        let rowBox = null
+        let hunkBox = null
         if (row.full === true) {
-          if (row.kind === 'foldbar') {
-            /* 折叠条也横跨两列（一格 colspan=2 的 td）：按钮占满整行，不再只占左栏。 */
-            shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline dsh-git-dl-fold' },
-              h('td', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' },
-                h('button', {
-                  key: 'fb', type: 'button', className: 'dsh-git-dfold',
-                  title: row.open === true
-                    ? '收起这 ' + String(row.count) + ' 行未更改的内容（再点展开条恢复）'
-                    : '展开这 ' + String(row.count) + ' 行未更改的内容',
-                  onClick: function () {
-                    setExpandedRuns(function (previous) {
-                      const next = Object.assign({}, previous)
-                      if (next[row.at] === true) delete next[row.at]
-                      else next[row.at] = true
-                      return next
-                    })
-                  },
-                }, row.text))))
-            continue
-          }
-          /* hunk / meta / note：一格横跨两列整行。行选择模式下 hunk 头多一只框：
-             一段一次选中/取消，长补丁里不用逐行点。 */
+          /* hunk 头的框：一段一次选中/取消，长补丁里不用逐行点。 */
           const hunkUnits = pick === true && row.kind === 'hunk' && row.hunk !== undefined && unitsByHunk[row.hunk] !== undefined
             ? unitsByHunk[row.hunk] : null
-          let hunkBox = null
           if (hunkUnits !== null && hunkUnits.length > 0) {
             let chosen = 0
             for (let k = 0; k < hunkUnits.length; k += 1) if (picked[hunkUnits[k].id] !== undefined) chosen += 1
@@ -674,71 +751,154 @@
                 : '选中这一段（' + String(hunkUnits.length) + ' 处改动）',
               function () { props.onPickHunk(row.hunk, hunkUnits, state !== 'all') })
           }
-          shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline dsh-git-dl-' + row.kind },
-            h('td', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' },
-              hunkBox === null ? null : h('span', { key: 'pk', className: 'dsh-git-dpick' }, hunkBox),
-              row.text)))
-          continue
-        }
-        /* 行首的框：一处改动一只框（配对行的两半算一处）。上下文行占一个空槽，
-           文字起点因此在两种行之间对齐。 */
-        const one = pick === true ? rowPick(row) : null
-        let rowBox = null
-        if (one !== null) {
-          const on = picked[pickId(one)] !== undefined
-          rowBox = stageBox('pp' + i, on ? 'all' : 'none',
-            on ? '取消选中这一处改动' : '选中这一处改动（' + String(one.lines.length) + ' 行）',
-            function () { props.onPick(one.h, one.lines, on !== true, pickId(one)) })
-        }
-        shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline' + row.cls },
-          /* 左半：记号、正文、行号（行号贴分隔线内侧 —— 与右半行号并排，见顶部
-             注释）。行号与记号格都挂行号菜单：隐藏行号后右键记号还在。 */
-          h('td', { key: 'o', className: 'dsh-git-dhalf dsh-git-dhalf-old' + halfMark(row.left) },
-            pick === true ? h('span', { key: 'pk', className: 'dsh-git-dpick' }, rowBox) : null,
-            h('span', { key: 'sg', className: 'dsh-git-dsign', onContextMenu: props.onGutterMenu }, row.left.sign),
-            h('span', { key: 'tx', className: 'dsh-git-dtext' }, cellChildren(row.left, view, 'l' + i)),
-            view.no === true
-              ? h('span', { key: 'no', className: 'dsh-git-dno', onContextMenu: props.onGutterMenu }, row.left.no)
-              : null),
-          h('td', { key: 'n', className: 'dsh-git-dhalf dsh-git-dhalf-new' + halfMark(row.right) },
-            view.no === true
-              ? h('span', { key: 'no', className: 'dsh-git-dno', onContextMenu: props.onGutterMenu }, row.right.no)
-              : null,
-            props.blame != null ? blameCell(blameMap, row.right.no, 'r' + i) : null,
-            h('span', { key: 'sg', className: 'dsh-git-dsign', onContextMenu: props.onGutterMenu }, row.right.sign),
-            h('span', { key: 'tx', className: 'dsh-git-dtext' }, cellChildren(row.right, view, 'r' + i)))))
-      }
-      const padTop = wrap === true ? 0 : win.first * DIFF_ROW_H
-      const padBottom = wrap === true ? 0 : (model.length - win.last) * DIFF_ROW_H
-      /* 不折行档：整块宽度按两栏等宽那笔账钉死（一栏 = 定宽 + 最宽那侧的字符格数，
-         表格取两倍）。容器更宽时 CSS 的 min-width:100% 把它兜到整宽，两列仍各半 ——
-         所以「内容比容器窄」时两栏各半屏，「内容比容器宽」时两栏各占「最宽那侧」，
-         两种情形下左右都严格相等，一边空着也一样。折行档不要这笔宽度（100% +
-         两列各半 + 栏内折行，见 .dsh-git-diffwrap-wrap）。 */
-      const wrapStyle = wrap === true
-        ? undefined
-        : {
-            minHeight: (model.length * DIFF_ROW_H) + 'px',
-            width: 'calc(' + String(widths.chars * 2) + 'ch + ' + String(widths.px * 2) + 'px)',
+        } else if (pick === true) {
+          /* 一处改动一只框（配对行的两半算一处），坐标在 rowPick 里。 */
+          const one = rowPick(row)
+          if (one !== null) {
+            const on = picked[pickId(one)] !== undefined
+            rowBox = stageBox('pp' + i, on ? 'all' : 'none',
+              on ? '取消选中这一处改动' : '选中这一处改动（' + String(one.lines.length) + ' 行）',
+              function () { props.onPick(one.h, one.lines, on !== true, pickId(one)) })
           }
-      return h('div', { className: 'dsh-git-diff', ref: wrap === true ? undefined : win.attach, onScroll: wrap === true ? undefined : win.measure },
-        /* wrap 类同时加在 wrap 容器上：基类的 width:max-content 是给横向滚动用的，
-           折行档必须退回 100% 宽，内容才折得动（46-css.js 的 dsh-git-diffwrap-wrap）。 */
-        h('div', { className: 'dsh-git-diffwrap' + (wrap === true ? ' dsh-git-diffwrap-wrap' : ''),
-          style: wrapStyle },
-          padTop > 0 ? h('div', { key: 'pad-top', style: { height: padTop + 'px' } }) : null,
-          /* 这里用真表格（table / tr / td），不是 div 上挂 display:table：跨两列的
-             hunk / meta / note / 折叠条要真的 colspan=2 —— div 上的 colspan 属性
-             浏览器不认，那样整行只能挤在左栏里。列宽由 colgroup 两格各 50% 钉死
-             （配 table-layout:fixed，见 46-css.js），与每一行的内容无关：一边空着
-             时空的半列也跟着有内容那半同宽，不会再塌。自动换行时表上加 wrap 类
-             （pre→pre-wrap），行高交给内容自适应。 */
-          h('table', { key: 'table', className: 'dsh-git-dtable' + (wrap === true ? ' dsh-git-dtable-wrap' : '') },
-            h('colgroup', { key: 'cols' },
-              h('col', { key: 'left', style: { width: '50%' } }),
-              h('col', { key: 'right', style: { width: '50%' } })),
-            h('tbody', { key: 'rows' }, shown)),
-          padBottom > 0 ? h('div', { key: 'pad-bottom', style: { height: padBottom + 'px' } }) : null))
+        }
+        items.push({ i: i, row: row, rowBox: rowBox, hunkBox: hunkBox })
+      }
+
+      const padTop = win.first * DIFF_ROW_H
+      const padBottom = (model.length - win.last) * DIFF_ROW_H
+      const panePad = function (key, height) {
+        return height > 0 ? h('div', { key: key, style: { height: height + 'px' } }) : null
+      }
+
+      /* ── 表格档：一张表（table + colgroup 两格各 50%）──
+         两 pane 的分法要求「两栏的行一样高」，所以两种情形退回一张表：
+          · 折行档（wrap）：行高由内容定（长词在栏内折），左右两栏的行会这边高那边矮；
+          · 全部差异页（flat）：没有固定高度的视口，两套滚动条无处安放（见上面 flat）。
+         整行仍横跨两列（真 colspan=2 的 td）、两列各 50% 靠 colgroup 钉死，整块一个
+         滚动容器；折行档的 wrap 容器退回 100% 宽（容器不限宽就折不起来），全部差异页
+         的 wrap 容器按两栏那笔宽度账铺开（超宽时组内横向滚动）。这一档的横向滚动条
+         只在内容真比容器宽时才出现，不需要两栏各一条 —— 单边的横向滚动是「单文件
+         差异（不折行）」那一档的读法。 */
+      if (wrap === true || flat === true) {
+        const shown = []
+        for (let k = 0; k < items.length; k += 1) {
+          const it = items[k]
+          const i = it.i
+          const row = it.row
+          if (row.full === true) {
+            if (row.kind === 'foldbar') {
+              /* 折叠条也横跨两列（一格 colspan=2 的 td）：按钮占满整行。 */
+              shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline dsh-git-dl-fold' },
+                h('td', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' }, foldButton(row))))
+              continue
+            }
+            /* hunk / meta / note：一格横跨两列整行。 */
+            shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline dsh-git-dl-' + row.kind },
+              h('td', { key: 'f', colSpan: 2, className: 'dsh-git-dfull' },
+                it.hunkBox === null ? null : h('span', { key: 'pk', className: 'dsh-git-dpick' }, it.hunkBox),
+                row.text)))
+            continue
+          }
+          shown.push(h('tr', { key: 'r' + i, className: 'dsh-git-dline' + row.cls },
+            h('td', { key: 'o', className: 'dsh-git-dhalf dsh-git-dhalf-old' + halfMark(row.left) },
+              halfKids(row, 'old', 'l' + i, it.rowBox)),
+            h('td', { key: 'n', className: 'dsh-git-dhalf dsh-git-dhalf-new' + halfMark(row.right) },
+              halfKids(row, 'new', 'r' + i, it.rowBox))))
+        }
+        /* 折行档不要这笔宽度（100% + 两列各半 + 栏内折行，见 .dsh-git-diffwrap-wrap）；
+           全部差异页要（两栏 = 定宽 + 最宽那侧的字符格数，整块取两倍，超宽时组内横向
+           滚动），虚拟窗口在那一页量出来就是「全部」，两端垫块因此是 0。 */
+        const tableStyle = wrap === true
+          ? undefined
+          : {
+              minHeight: (model.length * DIFF_ROW_H) + 'px',
+              width: 'calc(' + String(widths.chars * 2) + 'ch + ' + String(widths.px * 2) + 'px)',
+            }
+        return h('div', {
+          className: 'dsh-git-diff dsh-git-diff-wrap',
+          /* 折行档让位给全量渲染（win 已经是全部），不挂 ref/onScroll；全部差异页照旧
+             挂在根上 —— 那一页量出来的都是「全部」，挂不挂行为一样，但滚动事件与旧
+             行为一个字节都不差。 */
+          ref: wrap === true ? undefined : win.attach,
+          onScroll: wrap === true ? undefined : win.measure,
+        },
+          h('div', { className: 'dsh-git-diffwrap' + (wrap === true ? ' dsh-git-diffwrap-wrap' : ''), style: tableStyle },
+            panePad('pad-top', padTop),
+            h('table', { key: 'table', className: 'dsh-git-dtable' + (wrap === true ? ' dsh-git-dtable-wrap' : '') },
+              h('colgroup', { key: 'cols' },
+                h('col', { key: 'left', style: { width: '50%' } }),
+                h('col', { key: 'right', style: { width: '50%' } })),
+              h('tbody', { key: 'rows' }, shown)),
+            panePad('pad-bottom', padBottom)))
+      }
+
+      /* ── 不折行档：两个 pane，各 50%、各自滚动 ──
+         左 pane 只画左半（选择框、记号、正文、行号），右 pane 只画右半（行号、blame、
+         记号、正文）；行高都钉在 18px（DIFF_ROW_H），pad-top / pad-bottom 两边一样，
+         所以同步 scrollTop 之后同一行天然落在同一水平线上。
+
+         结构行（hunk / meta / note / 折叠条）两 pane 各画一行、高一样：**文字（与可点
+         的折叠按钮、hunk 的整段选择框）只在左 pane**，右 pane 是同一个底色的空行 ——
+         整行的带子因此横贯两栏，而同一句话不会在两栏各出现一次。行选择框也只有一份
+         （在左 pane），不重复入口。
+
+         两个 wrap 的内容宽都写 patchWidths 的同一个数（一栏装得下最宽的那一行），
+         再被 CSS 的 min-width:100% 兜到「不比 pane 窄」—— 两栏的横向滚动范围因此一致，
+         同步出来的位置才处处对得齐；一边整段是空的也一样（宽度由两侧较宽者定）。 */
+      const paneStyle = {
+        minHeight: (model.length * DIFF_ROW_H) + 'px',
+        width: 'calc(' + String(widths.chars) + 'ch + ' + String(widths.px) + 'px)',
+      }
+      const paneRowOf = function (it, side) {
+        const i = it.i
+        const row = it.row
+        if (row.full === true) {
+          const cls = 'dsh-git-drow dsh-git-dline dsh-git-dfull dsh-git-dl-' + row.kind
+          if (side === 'new') {
+            /* 右 pane 的同高占位：底色的带子连过去，文字不重复。 */
+            return h('div', { key: 'r' + i, className: cls })
+          }
+          if (row.kind === 'foldbar') {
+            return h('div', { key: 'r' + i, className: 'dsh-git-drow dsh-git-dline dsh-git-dfull dsh-git-dl-fold' },
+              foldButton(row))
+          }
+          return h('div', { key: 'r' + i, className: cls },
+            it.hunkBox === null ? null : h('span', { key: 'pk', className: 'dsh-git-dpick' }, it.hunkBox),
+            row.text)
+        }
+        const cell = side === 'old' ? row.left : row.right
+        return h('div', {
+          key: 'r' + i,
+          /* 行自己就是那一半：类名沿用 dhalf/-old/-new（底色、行号沟的对齐方向、词级
+             高亮都是按这三个类挂的），display 由 CSS 在 pane 档里改成 block。 */
+          className: 'dsh-git-drow dsh-git-dline dsh-git-dhalf dsh-git-dhalf-' + side + halfMark(cell) + row.cls,
+        }, halfKids(row, side, (side === 'old' ? 'l' : 'r') + i, it.rowBox))
+      }
+      const oldRows = []
+      const nextRows = []
+      for (let k = 0; k < items.length; k += 1) {
+        oldRows.push(paneRowOf(items[k], 'old'))
+        nextRows.push(paneRowOf(items[k], 'new'))
+      }
+      const paneOf = function (side, rows) {
+        const isOld = side === 'old'
+        return h('div', {
+          key: side,
+          className: 'dsh-git-dpane dsh-git-dpane-' + side,
+          ref: isOld ? attachOld : attachNext,
+          onScroll: scrollPane(side),
+        },
+          h('div', { key: 'wrap', className: 'dsh-git-dpane-wrap', style: paneStyle },
+            panePad('pad-top', padTop),
+            rows,
+            panePad('pad-bottom', padBottom)))
+      }
+      return h('div', { className: 'dsh-git-diff dsh-git-diff-panes' },
+        paneOf('old', oldRows),
+        /* 两栏之间一条 1px 分隔线（自己一格，不吃两 pane 的宽度：两个 pane 各
+           flex:1 1 0，严格等宽）。 */
+        h('div', { key: 'split', className: 'dsh-git-dsplit' }),
+        paneOf('new', nextRows))
     }
 
     /* The two icon buttons this view needs, in the panel's own vocabulary: the

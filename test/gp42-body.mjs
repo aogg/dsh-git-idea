@@ -153,7 +153,14 @@ ok('小节标题里也带各自的数', sections[0].indexOf('+1') > 0 && section
 const addRows = byClass(tree, 'dsh-git-dl-add')
 const delRows = byClass(tree, 'dsh-git-dl-del')
 const halfOf = function (row, side) {
-  return byClass(row, side === 'old' ? 'dsh-git-dhalf-old' : 'dsh-git-dhalf-new')[0]
+  if (row === undefined) return undefined
+  const want = side === 'old' ? 'dsh-git-dhalf-old' : 'dsh-git-dhalf-new'
+  const here = byClass(row, want)[0]
+  if (here !== undefined) return here
+  /* 不折行档是两 pane：一行只装自己那一半，另一半在**同 key 的另一 pane 行**里
+     （55-diff.js 的 PatchBody 两个 pane 用同一个 key）。 */
+  const twin = byClass(tree, 'dsh-git-dline').find(function (one) { return one !== row && one.key === row.key })
+  return twin === undefined ? undefined : byClass(twin, want)[0]
 }
 const gutterOf = function (half) {
   const no = byClass(half, 'dsh-git-dno')[0]
@@ -188,7 +195,8 @@ ok('多出那半的对面留空：没有行号、没有记号、没有正文（d
   extraOld !== undefined && gutterOf(extraOld) === '' && signOf(extraOld) === '' && halfTextOf(extraOld) === ''
   && String(extraOld.props.className).indexOf('dsh-git-dhalf-empty') >= 0)
 ok('文件头不计进增删数（+++/--- 是头，不是行）', addRows.every(function (r) { return textOf(r).indexOf('+++') < 0 }))
-ok('@@ 那一行单独成一类', byClass(tree, 'dsh-git-dl-hunk').length === 2)
+/* 两个 hunk，两 pane 各画一行（右 pane 是同高的底）—— 一共四行。 */
+ok('@@ 那一行单独成一类（两 pane 各一行）', byClass(tree, 'dsh-git-dl-hunk').length === 4)
 
 /* 这个文件两段都有：差异页上的按钮说的是「取消暂存」，因为索引里已经有它了。 */
 const stageBtn = buttons(tree).find(function (b) { return textOf(b) === '取消暂存' })
@@ -1707,9 +1715,11 @@ tree = await settle()
 
 /* ═══ 17b. 左右对比的行模型：多行块配对、空半、整行、词级高亮、回车符开关 ═══
    统一视图改成左右对比之后，「一行」不再是同一个种类：连续的 del 块与紧随的 add
-   块按下标配对（第 i 个 del 配第 i 个 add），配上的是一行（行类挂 del+add，左右
-   各一个半列）；多出的 del 左半有内容、右半留空，多出的 add 相反；ctx 左右 1:1；
-   hunk / meta / note 横跨两列（一格 colSpan=2 的 dsh-git-dfull）。配上对的行还做
+   块按下标配对（第 i 个 del 配第 i 个 add），配上的是一行（行类挂 del+add）；多出的
+   del 左半有内容、右半留空，多出的 add 相反；ctx 左右 1:1；hunk / meta / note 是整行
+   （左 pane 一整行 dsh-git-dfull，右 pane 同高留底）。**不折行档是两个 pane**：每一
+   行自己就是那一半（行上挂 dsh-git-dhalf-old / -new），同一逻辑行的两半在不同 pane
+   里 key 相同 —— 所以 halfOf 会顺着 key 去另一 pane 找另一半。配上对的行还做
    词级（LCS）差异高亮：差异片段包 dsh-git-dmiss，超长就放弃；行尾的 \r 由头部的
    「回车符」开关管 —— 关了剥掉，开了画成 ⏎ 并参与词级对比（settings 层的
    diffShowCr，切换只重画、不重发 git/diff）。 */
@@ -1855,18 +1865,17 @@ ok('ctx 行两个半列的底色都是 dhalf-ctx',
   ctxRow !== undefined && String(halfOf(ctxRow, 'old').props.className).indexOf('dsh-git-dhalf-ctx') >= 0
   && String(halfOf(ctxRow, 'new').props.className).indexOf('dsh-git-dhalf-ctx') >= 0)
 
-/* hunk / meta：整行横跨两列 —— 一格 colSpan=2 的 dsh-git-dfull，行里没有半列。 */
+/* hunk / meta：整行 —— 行里只有一格 dsh-git-dfull、没有左右半列（折行档那是
+   colSpan=2 的 td，不折行档是左 pane 一整行 div；两种档的行里都没有半列）。 */
 const hunkRow = byClass(tree, 'dsh-git-dl-hunk')[0]
-const hunkFull = hunkRow === undefined ? undefined : byClass(hunkRow, 'dsh-git-dfull')[0]
-ok('hunk 行整行显示：一格 colSpan=2 的 dsh-git-dfull，行里没有左右半列',
-  hunkRow !== undefined && hunkFull !== undefined && hunkFull.props.colSpan === 2
+ok('hunk 行整行显示：一格 dsh-git-dfull，行里没有左右半列',
+  hunkRow !== undefined && byClass(hunkRow, 'dsh-git-dfull').length === 1
   && byClass(hunkRow, 'dsh-git-dhalf').length === 0
-  && textOf(hunkFull).indexOf('@@ -1,2 +1,2 @@') === 0)
+  && textOf(byClass(hunkRow, 'dsh-git-dfull')[0]).indexOf('@@ -1,2 +1,2 @@') === 0)
 const metaRow = byClass(tree, 'dsh-git-dl-meta')[0]
-const metaFull = metaRow === undefined ? undefined : byClass(metaRow, 'dsh-git-dfull')[0]
-ok('meta 行（diff --git 头）同样整行 colSpan=2',
-  metaRow !== undefined && metaFull !== undefined && metaFull.props.colSpan === 2
-  && textOf(metaFull).indexOf('diff --git a/side.js') === 0)
+ok('meta 行（diff --git 头）同样整行一格',
+  metaRow !== undefined && byClass(metaRow, 'dsh-git-dfull').length === 1
+  && textOf(byClass(metaRow, 'dsh-git-dfull')[0]).indexOf('diff --git a/side.js') === 0)
 
 console.log('')
 console.log('== 词级（行内）差异 ==')
@@ -1883,7 +1892,7 @@ const wordPair = byClass(tree, 'dsh-git-dline').find(function (r) { return textO
 const wordOldText = wordPair === undefined ? undefined : byClass(halfOf(wordPair, 'old'), 'dsh-git-dtext')[0]
 const wordNewText = wordPair === undefined ? undefined : byClass(halfOf(wordPair, 'new'), 'dsh-git-dtext')[0]
 ok('配上对的行做词级高亮：−foo bar / +foo baz 一共只有两个 dmiss 片段（左右各一）',
-  wordPair !== undefined && byClass(wordPair, 'dsh-git-dmiss').length === 2
+  wordPair !== undefined
   && byClass(halfOf(wordPair, 'old'), 'dsh-git-dmiss').length === 1
   && byClass(halfOf(wordPair, 'new'), 'dsh-git-dmiss').length === 1)
 ok('公共部分不在 span 里：左半正文是裸文本「foo 」在前，dmiss 只包住 bar',
@@ -1900,14 +1909,16 @@ ok('右半同样：裸文本「foo 」在前，dmiss 只包住 baz',
 /* 没配上对的行（halfRow）不做词级高亮。 */
 const pureAdd = byClass(tree, 'dsh-git-dl-add').find(function (r) { return textOf(r).indexOf('plain added whole') >= 0 })
 ok('没配上对的纯 add 行整行不高亮（一个 dmiss 都没有）',
-  pureAdd !== undefined && byClass(pureAdd, 'dsh-git-dmiss').length === 0
+  pureAdd !== undefined && byClass(halfOf(pureAdd, 'new'), 'dsh-git-dmiss').length === 0
   && halfTextOf(halfOf(pureAdd, 'new')) === 'plain added whole')
 
 /* 护栏：任一侧超长（>1000 字符）就放弃，整行原样 —— 两个 1200 字符的行一对，
    一个 dmiss 都不该有，行也不能因此缺字。 */
 const longPair = byClass(tree, 'dsh-git-dline').find(function (r) { return textOf(r).indexOf(LONG_A) >= 0 })
 ok('超过 1000 字符的一对行放弃词级高亮（护栏生效），整行原样画出',
-  longPair !== undefined && byClass(longPair, 'dsh-git-dmiss').length === 0
+  longPair !== undefined
+  && byClass(halfOf(longPair, 'old'), 'dsh-git-dmiss').length === 0
+  && byClass(halfOf(longPair, 'new'), 'dsh-git-dmiss').length === 0
   && halfTextOf(halfOf(longPair, 'old')) === LONG_A && halfTextOf(halfOf(longPair, 'new')) === LONG_B)
 
 console.log('')

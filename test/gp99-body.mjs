@@ -304,21 +304,23 @@ ok('一个文件同时有已暂存与未暂存时组内仍是两段，段标题�
   appSections.length === 2 && appSections[0].indexOf('已暂存') === 0 && appSections[1].indexOf('未暂存') === 0)
 ok('组内的两段各带自己的 +N −M',
   appSections[0].indexOf('+1') > 0 && appSections[1].indexOf('+1') > 0)
-ok('每组组内有补丁（dsh-git-dtable 一共三张：notes 一段 + app.js 的两段；改名那组没有）',
+/* 一份补丁的根节点是 .dsh-git-diff（不折行档是两 pane、折行档是一张表，两种档
+   根都是它）—— 这个代理比以前数 dsh-git-dtable 更稳：档位换了不影响计数。 */
+ok('每组组内有补丁（dsh-git-diff 一共三份：notes 一段 + app.js 的两段；改名那组没有）',
   (function () {
     let count = 0
-    for (let i = 0; i < allGroups.length; i += 1) count += byClass(allGroups[i], 'dsh-git-dtable').length
+    for (let i = 0; i < allGroups.length; i += 1) count += byClass(allGroups[i], 'dsh-git-diff').length
     return count === 3
   })())
-ok('二进制那一组只有一句话（组内没有补丁表）',
-  byClass(binGroup, 'dsh-git-dtable').length === 0
+ok('二进制那一组只有一句话（组内没有补丁）',
+  byClass(binGroup, 'dsh-git-diff').length === 0
   && textOf(binGroup).indexOf('二进制文件') >= 0)
 ok('只改名的文件：一句「只有文件级的改动」，既不是五行 diff --git 也不是空表',
   (function () {
     const group = allGroups.filter(function (one) {
       return textOf(byClass(one, 'dsh-git-dah')[0]).indexOf('renamed.txt') >= 0
     })[0]
-    return group !== undefined && byClass(group, 'dsh-git-dtable').length === 0
+    return group !== undefined && byClass(group, 'dsh-git-diff').length === 0
       && textOf(group).indexOf('只有文件级的改动') >= 0
   })())
 /* ── 聚合页只画差异内容：文件级 meta 行不画（组头已经给了路径与状态）── */
@@ -332,11 +334,12 @@ ok('@@ 定位行照旧在（不是把正文一起藏了）',
   appGroup !== undefined && textOf(appGroup).indexOf('@@') >= 0)
 ok('组间分隔线用更清楚的一档（CSS：dsh-git-dagroup 的 border-bottom 用 border-l2）',
   /\.dsh-git-dagroup\{[^}]*border-bottom:1px solid var\(--dsw-alias-border-l2\)/.test(clientSource))
-/* 每组补丁仍是自己的横向滚动容器：.dsh-git-diff（overflow:auto）在组内，外层只有
-   页面滚动条 —— 长行的横向滚动没有被新的外层容器吃掉。 */
-ok('每组补丁还是自己的横向滚动容器（组内有 dsh-git-diff，CSS 仍是 overflow:auto）',
+/* 这一页的补丁是 PatchBody 的 flat 档：没有固定高度的视口，两 pane 那套滚动条无处
+   安放，所以仍是一张表 + 组内一个滚动容器（.dsh-git-diff-wrap，overflow:auto）。 */
+ok('每组补丁仍各自滚动（组内有 dsh-git-diff 根，CSS 的 dsh-git-diff-wrap 是 overflow:auto）',
   appGroup !== undefined && byClass(appGroup, 'dsh-git-diff').length >= 1
-  && /\.dsh-git-diff\{[^}]*overflow:auto/.test(clientSource))
+  && byClass(appGroup, 'dsh-git-dpane').length === 0
+  && /\.dsh-git-diff-wrap\{[^}]*overflow:auto/.test(clientSource))
 ok('页面只有 dsh-git-dallbody 这一个纵向滚动容器',
   byClass(tree, 'dsh-git-dallbody').length === 1)
 
@@ -362,16 +365,16 @@ ok('勾选状态看得见（框画成 ☑）',
   byClass(byClass(tree, 'dsh-git-diffcr')[0], 'dsh-git-cbox-on').length === 1)
 
 /* ── 折叠 ── */
-const beforeFold = byClass(tree, 'dsh-git-dtable').length
+const beforeFold = byClass(tree, 'dsh-git-diff').length
 press(byClass(byClass(tree, 'dsh-git-dagroup')[0], 'dsh-git-dah')[0], 'onClick')
 await wait(10)
 tree = await settle()
-ok('点组头折叠：那一组的补丁表不见了（其余照旧）',
-  byClass(tree, 'dsh-git-dtable').length === beforeFold - 1)
+ok('点组头折叠：那一组的补丁不见了（其余照旧）',
+  byClass(tree, 'dsh-git-diff').length === beforeFold - 1)
 press(byClass(byClass(tree, 'dsh-git-dagroup')[0], 'dsh-git-dah')[0], 'onClick')
 await wait(10)
 tree = await settle()
-ok('再点一下展开回来', byClass(tree, 'dsh-git-dtable').length === beforeFold)
+ok('再点一下展开回来', byClass(tree, 'dsh-git-diff').length === beforeFold)
 
 /* ── 组头路径 = 钻进这个文件的单文件差异 ── */
 const diffCallsBefore = diffCalls.length
@@ -393,7 +396,7 @@ ok('从单文件返回回到组列表（不是被弹回变更树）',
 press(byClass(byClass(tree, 'dsh-git-dagroup')[0], 'dsh-git-dah')[0], 'onClick')
 await wait(10)
 tree = await settle()
-const foldedTables = byClass(tree, 'dsh-git-dtable').length
+const foldedTables = byClass(tree, 'dsh-git-diff').length
 press(byClass(appGroup, 'dsh-git-dapath')[0], 'onClick')
 await wait(10)
 tree = await settle()
@@ -401,7 +404,7 @@ press(buttons(tree).filter(function (btn) { return String(btn.props.title) === '
 await wait(10)
 tree = await settle()
 ok('钻进去再回来，折叠状态保住（notes.md 还折着）',
-  byClass(tree, 'dsh-git-dtable').length === foldedTables)
+  byClass(tree, 'dsh-git-diff').length === foldedTables)
 ok('钻进去再回来，「上下文行」仍是勾上的（读法没被重置）',
   byClass(byClass(tree, 'dsh-git-diffcr')[0], 'dsh-git-cbox-on').length === 1)
 
@@ -415,12 +418,12 @@ tree = await settle()
 const capped = byClass(tree, 'dsh-git-dafoot')
 ok('有文件被总量上限挡掉时，页尾按真实数说「N 个文件没展开正文」（实际：' + textOf(capped[0]) + '）',
   capped.length === 1 && textOf(capped[0]).indexOf('1 个文件没展开正文') >= 0)
-ok('被上限挡掉的那一组只剩组头（它的补丁表不在屏上）',
+ok('被上限挡掉的那一组只剩组头（它的补丁不在屏上）',
   (function () {
     const one = byClass(tree, 'dsh-git-dagroup').filter(function (group) {
       return textOf(byClass(group, 'dsh-git-dah')[0]).indexOf('more1.txt') >= 0
     })[0]
-    return one !== undefined && byClass(one, 'dsh-git-dtable').length === 0
+    return one !== undefined && byClass(one, 'dsh-git-diff').length === 0
     && textOf(one).indexOf('没展开') >= 0
   })())
 diffAllExtra = 0

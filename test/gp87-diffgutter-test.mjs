@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
  * 一个套件盯四层：
  *   1. 菜单结构（61-filemenu.js gutterMenuItems 源码级求值，gp86 对 61 的同一写法）：
  *      全项顺序 blame→sep→fold→sep→align→sync→sep→外观四项；align/sync 是 ✓ 前缀
- *      且 disabled:true 且 title 说实话（配对渲染天然对齐 / 同表天然同步滚动）；
+ *      且 disabled:true 且 title 说实话（配对渲染天然对齐 / 两栏滚动实时同步）；
  *      显示行号默认勾；blame 未跟踪 blameOk=false 置灰且 title 说原因；没有
  *      「路径导航」项。
  *   2. 左半行号换边 + 折叠（55-diff.js，面板世界挂真差异视图）：paired 行的子节点
@@ -67,7 +67,7 @@ const find86 = (items, key) => items.find((el) => el.props.key === key)
   ok('align/sync 都是 ✓ 前缀 + disabled:true（天然如此，不造假开关）',
     labelOf(align) === '✓ 在并排差异中对齐更改' && align.props.disabled === true
     && labelOf(sync) === '✓ 同步滚动' && sync.props.disabled === true)
-  ok('align 的 title 说配对渲染天然对齐、sync 的说同表同容器天然同步',
+  ok('align 的 title 说配对渲染天然对齐、sync 的说两栏滚动天然同步（不折行档是两栏各自滚动+实时同步）',
     String(align.props.title).indexOf('配对渲染') >= 0 && String(align.props.title).indexOf('没有要切的开关') >= 0
     && String(sync.props.title).indexOf('同一个滚动容器') >= 0)
   ok('显示行号默认勾（showNo 缺省 !== false）',
@@ -259,23 +259,18 @@ const gutterClick = async function (tree) {
   await W.wait(10)
   return await settlePop()
 }
-/* 走出渲染树找 paired 行（两个 half 的 dline）与其半列的子节点类名序列。 */
-const pairedRowsOf = function (tree) {
-  const rows = []
-  const visit = (node) => {
-    if (node == null || typeof node !== 'object') return
-    if (Array.isArray(node)) { node.forEach(visit); return }
-    const cls = node.props != null && typeof node.props.className === 'string' ? node.props.className : ''
-    /* paired 行的判据是形状：两个 dsh-git-dhalf 半列（fold/hunk/meta 行都只有一格 dfull）。 */
-    if (cls.indexOf('dsh-git-dline') >= 0) {
-      const kids = Array.isArray(node.props.children) ? node.props.children : []
-      if (kids.length === 2 && kids[0] != null && String(kids[0].props.className).indexOf('dsh-git-dhalf') >= 0) rows.push(node)
-    }
-    const kids = node.props != null && Array.isArray(node.props.children) ? node.props.children : []
-    kids.forEach(visit)
-  }
-  visit(tree)
-  return rows
+/* 走出渲染树找「半列行」。不折行档是两个 pane（55-diff.js 的 PatchBody）：每一行
+   自己就是那一半（行上挂着 dsh-git-dhalf-old / -new），两个 pane 里 key 相同的两行
+   是同一逻辑行（一条 diff 行的左右两半）。半列的子节点顺序就从行自己身上读。 */
+const halfRowsOf = function (tree) {
+  return W.byClass(tree, 'dsh-git-dline')
+    .filter((n) => String(n.props.className).indexOf('dsh-git-dhalf') >= 0)
+}
+const isHalfOf = (row, side) => String(row.props.className).indexOf('dsh-git-dhalf-' + side) >= 0
+const halfRowOf = function (tree, side, row) {
+  const rows = halfRowsOf(tree)
+  if (row === undefined) return rows.find((n) => isHalfOf(n, side))
+  return rows.find((n) => n.key === row.key && isHalfOf(n, side))
 }
 const halfClasses = (half) => (Array.isArray(half.props.children) ? half.props.children : [])
   .map((c) => String(c != null && c.props != null ? c.props.className : ''))
@@ -299,27 +294,29 @@ console.log('')
 console.log('== 左半行号换边：paired 行与 hunk/meta 行型 ==')
 tree = await openChangesDiff('src/app.js')
 {
-  const rows = pairedRowsOf(tree)
-  ok('差异视图开着且 paired 行不止一行', rows.length >= 4)
-  const first = rows[0]
-  const oldKids = halfClasses(first.props.children[0])
-  const newKids = halfClasses(first.props.children[1])
+  const halves = halfRowsOf(tree)
+  ok('差异视图开着且两栏各有一批半列行', halves.length >= 8 && halves.length % 2 === 0)
+  const firstOld = halfRowOf(tree, 'old')
+  const firstNew = halfRowOf(tree, 'new', firstOld)
+  const oldKids = halfClasses(firstOld)
+  const newKids = halfClasses(firstNew)
   ok('左半子节点顺序 [记号][正文][行号]（行号贴分隔线内侧）',
-    oldKids.length === 3 && oldKids[0].indexOf('dsh-git-dsign') >= 0
+    firstNew !== undefined && oldKids.length === 3 && oldKids[0].indexOf('dsh-git-dsign') >= 0
     && oldKids[1].indexOf('dsh-git-dtext') >= 0 && oldKids[2].indexOf('dsh-git-dno') >= 0)
   ok('右半子节点顺序 [行号][记号][正文]（不动）',
     newKids.length === 3 && newKids[0].indexOf('dsh-git-dno') >= 0
     && newKids[1].indexOf('dsh-git-dsign') >= 0 && newKids[2].indexOf('dsh-git-dtext') >= 0)
-  ok('paired 行行号成对（首行 old=1/new=1，del 行只有 old 号）',
-    W.textOf(first.props.children[0].props.children[2]) === '1'
-    && W.textOf(first.props.children[1].props.children[0]) === '1')
-  const delRow = rows.find((r) => halfClasses(r.props.children[0])[0].indexOf('dsh-git-dsign') >= 0
-    && W.textOf(r.props.children[0].props.children[0]) === '-')
-  ok('del 行左半仍是 [记号][正文][行号]（换边对每种 paired 行一致）', delRow !== undefined)
+  ok('同一逻辑行的两半行号成对（首行 old=1/new=1，del 行只有 old 号）',
+    W.textOf(firstOld.props.children[2]) === '1'
+    && W.textOf(firstNew.props.children[0]) === '1')
+  const delRow = halves.find((r) => isHalfOf(r, 'old') && W.textOf(r.props.children[0]) === '-')
+  ok('del 行左半仍是 [记号][正文][行号]（换边对每种 paired 行一致）',
+    delRow !== undefined && halfClasses(delRow)[2].indexOf('dsh-git-dno') >= 0)
   const hunk = W.byClass(tree, 'dsh-git-dl-hunk')[0]
   const meta = W.byClass(tree, 'dsh-git-dl-meta')[0]
-  ok('hunk/meta 行型不变：一格 dsh-git-dfull 横跨两列',
+  ok('hunk/meta 行型不变：左 pane 一整行 dsh-git-dfull，行里没有半列',
     hunk !== undefined && W.byClass(hunk, 'dsh-git-dfull').length === 1
+    && W.byClass(hunk, 'dsh-git-dhalf').length === 0
     && meta !== undefined && W.byClass(meta, 'dsh-git-dfull').length === 1)
   ok('默认（fragOpen=false）没有折叠条：普通 -U3 读的画面与从前一字不差', barsOf(tree).length === 0)
   ok('默认只有一次普通读（大上下文读还不发）', diffCalls.length === 1 && diffCalls[0].context === undefined)
@@ -360,9 +357,8 @@ ok('首次展开发大上下文读：context=100000 + full=true，mode/path 与�
 await W.wait(40)
 tree = await settlePop()
 {
-  const rows = pairedRowsOf(tree)
-  const ctxNos = rows.filter((r) => W.textOf(r.props.children[0].props.children[0]) === ' ')
-    .map((r) => W.textOf(r.props.children[0].props.children[2]))
+  const ctxNos = halfRowsOf(tree).filter((r) => isHalfOf(r, 'old') && W.textOf(r.props.children[0]) === ' ')
+    .map((r) => W.textOf(r.props.children[2]))
   ok('展开态（fragOpen=true）全部行在列、无折叠条：大补丁的 25 行未更改内容都在（12+13）',
     barsOf(tree).length === 0 && ctxNos.length === 25)
   ok('展开态行号是配对时算好的：old 侧 1..12、14..26 连续不重编（del 行的 13 不在 ctx 列表里）',
@@ -380,9 +376,8 @@ ok('收放只换画法：一个读都不发', diffCalls.length === mark)
   expandBtn.props.onClick()
   await W.wait(10)
   tree = await settlePop()
-  const rows = pairedRowsOf(tree)
-  const ctxNos = rows.filter((r) => W.textOf(r.props.children[0].props.children[0]) === ' ')
-    .map((r) => W.textOf(r.props.children[0].props.children[2]))
+  const ctxNos = halfRowsOf(tree).filter((r) => isHalfOf(r, 'old') && W.textOf(r.props.children[0]) === ' ')
+    .map((r) => W.textOf(r.props.children[2]))
   ok('逐段展开：只露出本段 12 行，行号 1..12 与全展开态逐行一致（折叠不改行号）',
     ctxNos.length === 12 && ctxNos[0] === '1' && ctxNos[11] === '12')
   ok('展开态条换「⌃ 收起」，另一段条不受影响（逐段互斥）',
@@ -425,10 +420,13 @@ console.log('')
 console.log('== 外观四开关：持久化往返、字符保真、wrap 让位、隐藏行号不锁门 ==')
 tree = await openChangesDiff('src/app.js')
 {
-  const style0 = W.collect(tree).find((n) => typeof n.props.className === 'string' && n.props.className.indexOf('dsh-git-diffwrap') >= 0)
-  ok('默认（wrap 关）：diffwrap 无 -wrap 类且带 minHeight（虚拟窗口在位）',
-    style0 !== undefined && String(style0.props.className).indexOf('dsh-git-diffwrap-wrap') < 0
-    && style0.props.style != null && style0.props.style.minHeight !== undefined)
+  /* 默认（不折行）档 = 两个 pane 各自滚动 + 两 pane 都没进折行档；wrap 容器带
+     minHeight（虚拟窗口在位）。 */
+  const panes = W.byClass(tree, 'dsh-git-dpane')
+  const wraps = W.byClass(tree, 'dsh-git-dpane-wrap')
+  ok('默认（wrap 关）：两个 pane、各一个 wrap 容器，wrap 带 minHeight（虚拟窗口在位）',
+    panes.length === 2 && wraps.length === 2
+    && wraps.every((n) => n.props.style != null && n.props.style.minHeight !== undefined))
 }
 mark = diffCalls.length
 tree = await gutterClick(tree)
@@ -457,9 +455,9 @@ tree = await clickText(tree, '自动换行', true)
 tree = await gutterClick(tree)
 tree = await clickText(tree, '✓ 自动换行', true)
 {
-  const wrapEl = W.collect(tree).find((n) => typeof n.props.className === 'string' && n.props.className.indexOf('dsh-git-diffwrap') >= 0)
-  ok('换行关掉：-wrap 类退场（回单行横向滚动）',
-    String(wrapEl.props.className).indexOf('dsh-git-diffwrap-wrap') < 0)
+  ok('换行关掉：回到两 pane（表与 diffwrap 都退场）',
+    W.byClass(tree, 'dsh-git-dpane').length === 2
+    && W.byClass(tree, 'dsh-git-dtable').length === 0)
 }
 mark = diffCalls.length
 tree = await gutterClick(tree)

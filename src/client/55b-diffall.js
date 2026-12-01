@@ -250,6 +250,10 @@
               key: 'patch' + j, id: 'da:' + group.path + ':' + one.mode, patch: one.patch, showCr: showCr,
               ws: settings.diffShowWs === true, no: settings.diffShowNo !== false,
               guides: settings.diffIndentGuides === true, wrap: settings.diffWrap === true,
+              /* 这一页的补丁没有固定高度的滚动容器（整页就是视口）：两 pane 那套
+                 「贴视口底部的两套滚动条」在这里无从谈起，所以这一档仍走表格
+                 （见 55-diff.js PatchBody 里 flat 那段）。 */
+              flat: true,
               /* 这一页不用「收起未更改的片段」：它本来就是只看差异行的读法。 */
               collapse: false,
               /* 组头已经有路径与状态：文件级的 meta 行（diff --git / index / --- / +++ /
@@ -313,7 +317,8 @@
       if (conflicts > 0) foot.push('另有 ' + String(conflicts) + ' 个冲突文件没在这里展开 —— 点开走三方合并界面')
       if (untrackedSkipped > 0) foot.push('还有 ' + String(untrackedSkipped) + ' 个未跟踪文件没列出（一次最多 20 个）')
 
-      /* 整页一个滚动容器：组头 sticky 在它里面还看得见是哪一段。 */
+        /* 整页一个滚动容器：组头 sticky 在它里面还看得见是哪一段。每组的补丁是
+         PatchBody 的 flat 档（一张表、组内一个横向滚动容器），竖向都交给这一页。 */
       return h('div', { className: 'dsh-git-diffview dsh-git-dallview' },
         head,
         h('div', {

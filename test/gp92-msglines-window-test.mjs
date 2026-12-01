@@ -14,7 +14,8 @@ import path from 'node:path'
  * 本套件盯三层：
  *   1. 修复形态（源码级）：box 挂盒、commit 先判等后 setWin 且真换窗立 settle、
  *      布局副作用开头 settle 短路一次复量；两个共用方（50-log 的 CommitList 与
- *      55-diff 的 PatchBody）仍把 onScroll 直连 win.measure。
+ *      55-diff 的 PatchBody）仍把 onScroll 直连 win.measure（PatchBody 不折行档
+ *      是两个 pane，onScroll 挂在 pane 上、先同步另一栏再复量，复量仍是直连）。
  *   2. 核心回归（面板世界，gp87 的 tmp harness 同款）：视口 400px、scrollTop>0
  *      的真实形态下换档 N=4，并模拟换档帧的窗口抖动——强制布局那几趟里 scrollTop
  *      在 sA↔sB 之间来回拨（锚定抖动的环境模型，见 storm），使连续两趟 measure
@@ -87,9 +88,11 @@ const diffSrc = fs.readFileSync(ROOT + 'src/client/55-diff.js', 'utf8')
 ok('两个共用方都走这个 hook：CommitList 用 log、PatchBody 用 diff:<id>',
   logSrc.indexOf("useVirtualWindow('log'") >= 0 && diffSrc.indexOf("useVirtualWindow('diff:'") >= 0,
   { logUse: logSrc.indexOf("useVirtualWindow('log'"), diffUse: diffSrc.indexOf("useVirtualWindow('diff:'") })
-ok('既有语义在源码级钉住：onScroll 直连 win.measure（滚动复量不经 settle 门）',
-  logSrc.indexOf('onScroll: win.measure') >= 0 && diffSrc.indexOf('onScroll: wrap === true ? undefined : win.measure') >= 0,
-  { logOnScroll: logSrc.indexOf('onScroll: win.measure'), diffOnScroll: diffSrc.indexOf('onScroll: wrap === true ? undefined : win.measure') })
+ok('既有语义在源码级钉住：滚动直接复量窗口（复量不经 settle 门）',
+  logSrc.indexOf('onScroll: win.measure') >= 0
+  && diffSrc.indexOf('onScroll: scrollPane(side)') >= 0
+  && diffSrc.indexOf('win.measure()') >= 0,
+  { logOnScroll: logSrc.indexOf('onScroll: win.measure'), diffPaneScroll: diffSrc.indexOf('onScroll: scrollPane(side)'), diffMeasure: diffSrc.indexOf('win.measure()') })
 
 /* ═══ 2. 面板世界：换档帧的复量链 ═══ */
 
