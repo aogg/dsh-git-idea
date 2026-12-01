@@ -23,7 +23,9 @@
      C. 滚动同步：源码级的判等写法（值相等就不写，事件链自然止住）与 fiber 级的真
         行为（滚左 pane → 右 pane 跟上；再滚右 pane → 左 pane 跟上；同值时零写入）。
      D. CSS 层的配套：两 pane 各 overflow:auto、严格等宽（flex:1 1 0）、行高 18px、
-        中间 1px 分隔线；折行档整块仍是 overflow:auto 的一张表。
+        中间 1px 分隔线；**高度链**（容器 height:100% + min-height:0、父级 flex 列、
+        pane height:100% —— 没有这一层，pane 就被内容撑成内容高，两个滚动条根本不会
+        出现）；折行档整块仍是 overflow:auto 的一张表。
 
    料是几个单侧/单侧的补丁，文件名一样长（路径出现在 meta 整行里，长度不同就把宽度
    账里的「整行」那一项搅浑了）。 */
@@ -367,10 +369,49 @@ ok('pane 里的 wrap 至少铺满一栏（min-width:100%，内容更宽时按 wi
   ruleOf105('dsh-git-dpane-wrap').indexOf('min-width:100%') >= 0)
 ok('两 pane 之间是 1px 分隔线（以前是 td 的 border-right，现在是独立一格）',
   ruleOf105('dsh-git-dsplit').indexOf('width:1px') >= 0)
+
+/* ── 高度链：pane 有界，滚动条才存在 ──
+
+   上面那几条说的全是「怎么滚」（display:flex / overflow:hidden / overflow:auto），
+   没有一条说「多高」—— 而「两个滚动条」还差一个前提：pane 的高度必须来自父级的定高
+   档位，不能是内容高。高度一旦退回 auto，wrap 的 min-height（行数 × 18px）就把 pane
+   自己撑满，pane 永不溢出 ⇒ 没有滚动条；根上的 overflow:hidden 反而把超出一屏的补丁
+   裁掉，长 diff 既看不见也滚不动。这一层以前没有任何断言：fiber 级断言看的是类名与
+   宽度账，CSS 级断言看的是溢出与等宽，两处都不包含「高度从哪来」。所以补上这条链的
+   两端，任何一端被改回去都会红：
+
+     ① 容器 .dsh-git-diff-panes 自己写了 height:100% + min-height:0（不靠隐式撑高）；
+     ② 它的父级 .dsh-git-diffsec-wrap 仍是 flex 列 + flex:1 + min-height:0 ——
+        百分比得有东西可解，否则 height:100% 会自己降级成 auto；
+     ③ 每个 pane 也钉 height:100%（= 那一格，不被内容撑高）；
+     ④ 根 .dsh-git-diff 仍是 flex:1 + min-height:0 那一格；容器与根是**同一个元素**
+        （PatchBody 的根 div 同时挂两个类，见 55-diff.js 的 pane 档返回）。 */
+const panesRule105 = ruleOf105('dsh-git-diff-panes')
+ok('高度链①：pane 容器自己写了 height:100%（高度不靠父级 flex 隐式撑）',
+  panesRule105.indexOf('height:100%') >= 0)
+ok('高度链②：pane 容器还有 min-height:0（否则 flex 项的 auto 最小高度顶到内容高）',
+  panesRule105.indexOf('min-height:0') >= 0)
+ok('高度链③：父级 .dsh-git-diffsec-wrap 是 flex 列 + flex:1 + min-height:0（百分比解得出）',
+  ruleOf105('dsh-git-diffsec-wrap').indexOf('flex:1') >= 0
+  && ruleOf105('dsh-git-diffsec-wrap').indexOf('flex-direction:column') >= 0
+  && ruleOf105('dsh-git-diffsec-wrap').indexOf('min-height:0') >= 0)
+ok('高度链④：每个 pane 也钉了 height:100%（= 那一格，不被内容撑成内容高）',
+  ruleOf105('dsh-git-dpane').indexOf('height:100%') >= 0)
+ok('高度链⑤：根 .dsh-git-diff 仍是 flex:1 + min-height:0（容器与根同一个元素，两个类挂一起）',
+  ruleOf105('dsh-git-diff').indexOf('flex:1') >= 0
+  && ruleOf105('dsh-git-diff').indexOf('min-height:0') >= 0
+  && clientSrc105.indexOf("className: 'dsh-git-diff dsh-git-diff-panes'") >= 0)
 ok('pane 档的行是 18px 高的块（虚拟窗口的整数行高算术不被破坏）',
   css105.indexOf('.dsh-git-dpane .dsh-git-drow{display:block;height:18px;line-height:18px') >= 0)
 ok('pane 档的行不再吃表格的 display（table-row / table-cell 被 pane 前缀压过）',
   css105.indexOf('.dsh-git-dpane .dsh-git-dhalf{display:block;border-right:0}') >= 0)
+/* 结构行（hunk / meta / note / 折叠条）是 drow + dline + dfull 三个类挂在同一个 div 上：
+   基类给的是 table-row + table-cell，pane 里要的是一整行 18px 的块。drow 那条靠
+   0,2,0 压过 0,1,0 的 dfull，本来就够用 —— 但那是「特异性恰好更高」的巧合，所以
+   pane 档再给 dfull 一条显式的 block（同特异性写在后面）。 */
+ok('pane 档的结构行也是 block/18px（drow + dfull 挂同一个元素，不残留 table-cell）',
+  css105.indexOf('.dsh-git-dpane .dsh-git-dfull{display:block;height:18px;line-height:18px') >= 0
+  && css105.indexOf('.dsh-git-dpane .dsh-git-drow{display:block;height:18px;line-height:18px') >= 0)
 ok('折行档整块仍是一个滚动容器（overflow:auto）',
   ruleOf105('dsh-git-diff-wrap').indexOf('overflow:auto') >= 0)
 ok('折行档的表仍是 table-layout:fixed（不是 auto —— auto 就是「空的那列塌掉」的根因）',

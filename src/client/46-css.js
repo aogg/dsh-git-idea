@@ -685,14 +685,34 @@ textarea.dsh-git-input{resize:vertical}
    两 pane 等宽靠 flex:1 1 0（基准 0，不按内容分）；内容宽由 dsh-git-dpane-wrap 的
    width 钉死（55-diff.js 的 patchWidths：一栏装得下最宽的那一行，两侧写同一个数）——
    两栏的横向滚动范围因此一致，一边整段空着也一样（空侧不塌）。 */
-.dsh-git-diff-panes{display:flex;overflow:hidden}
-.dsh-git-dpane{flex:1 1 0;min-width:0;overflow:auto;overscroll-behavior:contain}
+/* ── 高度链：pane 必须有界，否则滚动条根本不会出现 ──
+   这是「起码两个滚动条」成立的前提，两格都写死，不靠隐式行为：
+   桩是 .dsh-git-diff-panes 自己 —— 同一个元素上还挂着 .dsh-git-diff（flex:1 +
+   min-height:0 那一格），父级 .dsh-git-diffsec-wrap 是 flex 列 + flex:1 +
+   min-height:0，再往上 diffbody / diffsplit / diffview / dsh-git-pop 一路定高。
+     · 容器：height:100% + min-height:0。只写 flex:1 时高度全靠父级的 flex 撑，
+       父级一变（或根被放进别的父级）就退回 auto = 内容高，而 overflow:hidden
+       会把超出一屏的补丁直接裁掉 —— 长 diff 完全滚不动。
+     · 每个 pane：height:100%（= 那一格，不是内容高）。于是 .dsh-git-dpane-wrap 的
+       min-height（行数 × 18px）比 pane 大时纵向溢出去滚动，width 比 pane 宽时横向
+       溢出去滚动。以前 pane 只靠 flex 交叉轴的 stretch 撑高，链上任何一环断掉都
+       会静默退化成「没有滚动条」。
+   结果：两条横向滚动条贴在各自 pane 的底边（= 视图底边），纵向滚动条一左一右。 */
+.dsh-git-diff-panes{display:flex;overflow:hidden;height:100%;min-height:0}
+.dsh-git-dpane{flex:1 1 0;min-width:0;height:100%;overflow:auto;overscroll-behavior:contain}
 .dsh-git-dpane-wrap{min-width:100%}
 .dsh-git-dsplit{flex:none;width:1px;background:var(--dsw-alias-border-l1)}
 /* pane 档里「行自己就是那一半」：display 必须是 block（基类的 table-row /
    table-cell 是折行档的表格用的），分隔线改为两 pane 之间那条 1px 的 dsplit。
    两条都带 pane 前缀，压过基类，不依赖本文件里的先后。 */
 .dsh-git-dpane .dsh-git-drow{display:block;height:18px;line-height:18px;white-space:pre;box-sizing:border-box}
+/* 结构行（hunk / meta / note / 折叠条）是 div.dsh-git-drow.dsh-git-dline.dsh-git-dfull：
+   基类的 table-row（dsh-git-dline）与 table-cell（dsh-git-dfull）挂在同一个元素上，
+   而这里要的是「一整行 18px 的块」。drow 那条已经压过 table-row，这条再把 dsh-git-dfull
+   的 table-cell 也显式压掉（同特异性、写在后面，两条都落在 block 上）—— 不依赖
+   「drow 的 0,2,0 恰好高于 dfull 的 0,1,0」这个巧合，将来谁改了选择器都不会残留
+   表格行为（table-cell 配 table-row 会让行高、背景带的横贯宽度都走表格算法）。 */
+.dsh-git-dpane .dsh-git-dfull{display:block;height:18px;line-height:18px;white-space:pre;box-sizing:border-box}
 .dsh-git-dpane .dsh-git-dhalf{display:block;border-right:0}
 .dsh-git-diffwrap{min-width:100%;width:max-content}
 /* 折行档的表。两栏等宽（用户反馈的那条：一边没内容时空白的那栏被压成一条缝）：
