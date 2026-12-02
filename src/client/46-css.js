@@ -379,22 +379,27 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-logsearch{flex:0 1 170px}
 /* 「作用于选中提交」的拣选/还原/标签/分支四个键已经搬进提交行的右键菜单，这条
    工具条上不再有它们；.dsh-git-tool 现在的面孔是面板头部的同步组（⟳⇣↓↑）、
-   序列器横幅上的 继续/跳过/中止，以及差异头部那三个图标键（见 -ico 一行）。 */
-.dsh-git-tool{display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;background:0 0;color:var(--dsw-alias-label-primary);border-radius:5px;padding:3px 7px;font-size:11px;font-family:inherit;cursor:pointer;flex:none;line-height:16px}
-.dsh-git-tool:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
-.dsh-git-tool:disabled{opacity:.4;cursor:default}
+   序列器横幅上的 继续/跳过/中止，以及差异头部那三个图标键（见 -ico 一行）。
+
+   对话框分支名悬停弹出的那张卡里，右边那排操作 chip（⇣ ↓ ↑ + ☆）是同一种键 ——
+   所以「可点按钮的骨相」在这里两类并列写一遍：尺寸、圆角、透明边框、悬停只换底色、
+   禁用 .4、0.15s 过渡。以前是两份（顶栏 24px 透明框 / 弹窗 22px 带边框），改一处
+   另一处就跟不上，两处看起来才不是同一套。 */
+.dsh-git-tool,.dsh-git-bs-chip{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:0 0;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:11px;line-height:16px;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.dsh-git-tool:hover:not(:disabled),.dsh-git-bs-chip:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-git-tool:disabled,.dsh-git-bs-chip:disabled{opacity:.4;cursor:default}
 /* 同步组四键的「运行中」：键自己的圈自己转，其余三个照常可点。:disabled 的 .4 透明
    会把转动淹掉 —— 这条用同级选择器（同为 0,2,0）压在它后面盖过去；描边和字色借
-   品牌色，并排四键里「哪一个在跑」一眼可辨。 */
-.dsh-git-tool.dsh-git-tool-run{opacity:1;border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);cursor:default}
+   品牌色，并排四键里「哪一个在跑」一眼可辨。弹窗那排 chip 与顶栏共用这份运行中账
+   （78-actions.js 的 SYNC_ACTION_KEYS），所以同一个 -run 面孔两边都要有。 */
+.dsh-git-tool.dsh-git-tool-run,.dsh-git-bs-chip.dsh-git-bs-chip-run{opacity:1;border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);cursor:default}
 /* transform 对行内文本不生效：转的是包字符的 span，给它 inline-block 才转得动
    （BranchIcon 那个是 svg，天生吃 transform，只有这里要补）。 */
-.dsh-git-tool-run .dsh-git-spin{display:inline-block}
+.dsh-git-tool-run .dsh-git-spin,.dsh-git-bs-chip-run .dsh-git-spin{display:inline-block}
 .dsh-git-tool-on{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l1)}
 /* 图标键（55-diff.js 的 diffIconButton：返回/⟳/☰）只在这个家族里：26px 的方块
    命中区、图标居中——没有文字，padding 不再撑它。 */
 .dsh-git-tool-ico{justify-content:center;width:26px;height:26px;padding:0}
-.dsh-git-tool-badge{display:inline-grid;place-items:center;flex:none;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:#fff;font-size:9px;line-height:1;white-space:nowrap}
 .dsh-git-grow{flex:0 1 auto;min-width:0}
 .dsh-git-banner{flex:none;display:flex;align-items:center;gap:6px;padding:5px 10px;background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1);font-size:11px}
 .dsh-git-banner-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-state-warn-primary)}
@@ -597,16 +602,20 @@ textarea.dsh-git-input{resize:vertical}
    list: they cost no vertical space that way, and they stay reachable while the
    branch tree is scrolled. */
 .dsh-git-bs-head-acts{display:flex;align-items:center;flex-wrap:wrap;gap:4px;flex:none}
-/* 图标按钮，不带文字：文字进了 title。宽度按图标定，几个按钮一排刚好和搜索框同高。 */
-.dsh-git-bs-chip{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:22px;min-width:24px;padding:0 5px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;line-height:1;cursor:pointer;white-space:nowrap}
-.dsh-git-bs-chip:hover{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}
+/* 图标按钮，不带文字：文字进了 title。骨相（尺寸/圆角/透明边框/悬停只换底色/禁用
+   .4/0.15s 过渡）写在上面的 .dsh-git-tool 那一组并列选择器里 —— 弹窗这边只留自己
+   独有的那几条，两处的面孔从此是一份。 */
+.dsh-git-bs-chip{white-space:nowrap;font:inherit;font-size:11px}
+/* 「高亮的那一格」（键盘移上来的 chip）：底色照旧，描边借品牌色。 */
 .dsh-git-bs-chip-on{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-brand-primary)}
-.dsh-git-bs-chip:disabled{opacity:.45;cursor:default}
 .dsh-git-bs-chip .dsh-git-bs-ico{width:12px}
 .dsh-git-bs-chip .dsh-git-bs-name{flex:0 1 auto;max-width:120px}
 .dsh-git-bs-chip .dsh-git-bs-ab{font-size:10px}
+/* ＋ 新建分支：虚线是「新建」这件事的身份记号，留着；其余属性跟上面那组统一。 */
 .dsh-git-bs-chip-new{border-style:dashed}
-.dsh-git-bs-chip-n{display:inline-grid;place-items:center;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:#fff;font-size:9px;line-height:1}
+/* 数字角标：顶栏 .dsh-git-tool-badge 与这里画法本来就一样，只是类名两份 —— 合并
+   成一条并列规则，以后改一处两边一起变（⇣ 那颗没有角标，↓1 / ↑2 照旧）。 */
+.dsh-git-tool-badge,.dsh-git-bs-chip-n{display:inline-grid;place-items:center;flex:none;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--dsw-alias-brand-primary);color:#fff;font-size:9px;line-height:1;white-space:nowrap}
 .dsh-git-bs-sort{margin-left:auto}
 .dsh-git-bs-list{position:relative;max-height:330px;overflow:auto;padding:4px 4px 6px}
 .dsh-git-bs-row{display:flex;align-items:center;gap:7px;min-height:30px;padding:3px 8px 3px 4px;border-radius:6px;cursor:pointer;border:0;background:transparent;font:inherit;font-size:12px;color:inherit;text-align:left;width:100%;box-sizing:border-box}
@@ -627,8 +636,9 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-bs-name-mid .dsh-git-bs-name-r{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
 .dsh-git-bs-up{flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
 .dsh-git-bs-ab{flex:none;font-size:11px;font-weight:600}
-/* 收藏：一个按钮，指的是高亮那一行。选中态用 warn 色，和别处的「已收藏」一致。 */
-.dsh-git-bs-fav-on{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
+/* 收藏：一个按钮，指的是高亮那一行。选中态用 warn 色，和别处的「已收藏」一致；
+   底色边框已统一成透明的，所以这里只留字色（边框色写了也看不见）。 */
+.dsh-git-bs-fav-on{color:var(--dsw-alias-state-warn-primary)}
 .dsh-git-bs-glyph-star{width:13px;font-size:12px}
 /* 「这个分支能做的事」。原来和收藏并排、都是 border 色（几乎是看不见的），现在
    它一个按钮独占行尾，用可读的次级色，hover 再亮一档并有一块底色。 */

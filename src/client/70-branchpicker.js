@@ -1191,14 +1191,6 @@
       for (let i = 0; i < actions.length; i += 1) {
         const def = actions[i]
         const on = nav[index] !== undefined && nav[index].kind === 'action' && nav[index].def === def
-        /* 只留记号（⇣/↓/↑/+），文字进了 title：面板头部那几个 tool 就是这么画
-           的，两处一致，也省下一整行宽度。 */
-        const parts = [
-          h('span', { key: 'i', className: 'dsh-git-bs-glyph' }, def.glyph),
-        ]
-        /* 面板那几个 tool 的角标就是一个数字药丸，这里也照那个样子：记号已经
-           是 ⇣/↓/↑ 了，角标再带一个箭头就成了「↓拉取↓1」。 */
-        if (def.badge !== undefined) parts.push(h('span', { key: 'b', className: 'dsh-git-bs-chip-n' }, def.badge))
         /* 同步动作（⇣↓↑）的禁用与转圈跟面板顶栏共用同一份运行中状态：卡片里按下
            之后按钮立刻变灰，面板那一格也一样；别人（面板）在跑时这里同样点不动。
            「哪些 id 算同步动作」读 78-actions.js 的 SYNC_ACTION_KEYS —— 那张表是
@@ -1207,10 +1199,22 @@
         const syncBusy = SYNC_ACTION_KEYS.indexOf(def.id) >= 0
           ? syncActionRuns[def.id] === true
           : false
+        /* 只留记号（⇣/↓/↑/+），文字进了 title：面板头部那几个 tool 就是这么画
+           的，两处一致，也省下一整行宽度。正在跑时字符包进 .dsh-git-spin，与顶栏
+           tool()（80-panel.js）同一画法 —— transform 对行内文本不生效，转的是包
+           字符的那个 span。 */
+        const parts = [
+          h('span', { key: 'i', className: 'dsh-git-bs-glyph' },
+            syncBusy === true ? h('span', { key: 's', className: 'dsh-git-spin' }, def.glyph) : def.glyph),
+        ]
+        /* 面板那几个 tool 的角标就是一个数字药丸，这里也照那个样子：记号已经
+           是 ⇣/↓/↑ 了，角标再带一个箭头就成了「↓拉取↓1」。 */
+        if (def.badge !== undefined) parts.push(h('span', { key: 'b', className: 'dsh-git-bs-chip-n' }, def.badge))
         chips.push(h('button', {
           key: 'a:' + def.id, type: 'button',
           className: 'dsh-git-bs-chip'
             + (on ? ' dsh-git-bs-chip-on' : '')
+            + (syncBusy === true ? ' dsh-git-bs-chip-run' : '')
             + (def.id === 'new' ? ' dsh-git-bs-chip-new' : ''),
           title: syncBusy === true ? def.label + '（运行中…）' : def.label,
           disabled: busy === true || syncBusy === true,
