@@ -14,29 +14,44 @@ import { makeEnv } from './gp69-env.mjs'
  *
  * 本套件钉住新片段 63b-logstore.js 的每一格口径（三层测试）：
  *
- *   1. 源码级世界（10-state + 63 + 63b 直接求值，fakeDoc 的 localStorage 就是盘）：
- *      · 键与容量常量：dsh.git-idea.log-graph / 每仓 2 签 / 全局 8 格 / 单条 1.5M /
- *        全表 3M；
+ *   1. 源码级世界（10-state + 63 + 63b 直接求值，盘是一只可计数 / 可失败的假
+ *      localStorage）：
+ *      · 键与容量常量：索引键 dsh.git-idea.log-graph.v2 / 每格键 <索引键>.<id> /
+ *        旧键 dsh.git-idea.log-graph / 每仓 2 签 / 全局 8 格 / 单条 1.5M / 全表 3M；
+ *      · 短哈希 id：logGraphKey(repo, sig) 的 FNV-1a 32 位八位十六进制、稳定、不同
+ *        仓库不同 id；
  *      · 签名 logGraphTag：ref、allRefs、search、regex、caseSensitive、author、
  *        since、until、path 逐个进签名；maxCount **不进**（分页长度只记在 page 上）；
- *      · 读入清洗 sanitizeLogGraphData / Entry：ok!==true、commits/rows 不是数组、
- *        行数与条数不等、hash 非串、parents 不是字符串数组、row.lane / edge.lane
- *        不是非负有限数、edges 不是数组 —— 整条丢；unborn 保留；
- *      · 首帧命中与截断：put(page=400) 后 get(maxCount=200) 命中前 200 条且
- *        hasMore=true，get(400) 全给，get(600) 不命中（盘上可能缺后段）；
+ *      · 读入清洗 sanitizeLogGraphData / Entry / IndexRow：ok!==true、commits/rows 不
+ *        是数组、行数与条数不等、hash 非串、parents 不是字符串数组、row.lane /
+ *        edge.lane 不是非负有限数、edges 不是数组、索引行 id 不是八位十六进制 /
+ *        repo 空 / page 非正 / bytes 非正 —— 整条丢；unborn 保留；
+ *      · 落盘形状：索引是一个数组、每行只有小字段（没有 data），正文在每格自己的键里；
+ *      · 写只写变化：8 格（每格 200 条）时改一格只 setItem 两个键（条目 + 索引），
+ *        写入字符总量不到单格 1.1 倍，也远小于整表（不再有整表序列化）；
  *      · 内容去重：同一份答复再 put 一次不写盘（setItem 计数不动）；
- *      · LRU：每仓第 3 个签名顶掉最旧的、全局第 9 格顶掉队首；
- *      · 字节预算：单条超 1.5M 不写盘；全表超 3M 按队首淘汰到预算内；
- *      · 失效：drop 只删该仓该签名那一格（canary 不陪葬），没有该格不白写盘；
- *      · 降级：没有 doc / localStorage 为 null / setItem 抛异常 —— 不抛、不写、
- *        盘上字节不动（静默只留内存）。
+ *      · 按需读：load 只读索引、一个条目键都不解析；get 命中才读那一格并缓存，同一格
+ *        第二次 get 不再碰存储；page 不够时连条目都不读；
+ *      · LRU / 容量：每仓第 3 个签名顶掉最旧的、全局第 9 格顶掉队首；淘汰一格 = 删
+ *        索引行 + 删条目键（盘上条目键数量永远等于索引行数）；
+ *      · 字节预算：单条超 1.5M 不写盘；全表按索引里的 bytes 求和超 3M 按队首淘汰；
+ *      · 失效：drop 只删该仓该签名那一格（canary 不陪葬）、条目键一并删、没有该格
+ *        不白写盘；
+ *      · 一致性：孤儿条目键被 load 回收；索引坏掉 / 不是数组时整层当无缓存、前缀键
+ *        连索引键清干净；索引行指向的条目键缺失 / 清洗失败就当这一格没有；哈希碰撞
+ *        （条目里的 repo/sig 与索引对不上）宁可不垫也不画错；
+ *      · 写入失败：条目 setItem 抛（配额满）→ 索引里没有这一格、下次 get 不命中、
+ *        不抛；索引 setItem 抛 → 静默，内存账照常可用；
+ *      · 旧键迁移：旧整表键在首个 load 被删掉；
+ *      · 降级：没有 doc / localStorage 为 null / 枚举不了（假 store 没有 length+key）/
+ *        没有 removeItem —— 不抛、不崩、只留内存。
  *
  *   2. 盘上畸形条目（localStorage 谁都能写）：读入即丢，重写时也不复活。
  *
  *   3. 面板世界（build.mjs 现拼的 client 半边 + 47 只假面板节点，gp75/gp100 同一
  *      副骨架；每次用例重新求值一整份 client 来模拟「刷新页面」——模块内存归零，
  *      localStorage 原样）：
- *      · 冷启动无缓存：真读照发，答复落地后按「仓库 + 签名」落一格；
+ *      · 冷启动无缓存：真读照发，答复落地后按「仓库 + 签名」落一格（索引行 + 条目键）；
  *      · 二次挂载（刷新）首帧命中盘账：git/graph 还扣在手里时屏上已是上次那份
  *        提交列表，且 RPC 照发（不拦读、不省读）；
  *      · 盘账命中时轻提示照旧：120ms 阈值到点说「读取中…」——用户看得出「正在读
@@ -46,7 +61,7 @@ import { makeEnv } from './gp69-env.mjs'
  *      · 加载更多：盘上 page=400、这次 maxCount=200 → 首帧「已显示 200 条」，
  *        而且「加载更多」还在；
  *      · 多仓库：按仓库路径分格，切到另一个仓库时不串味；
- *      · ok:false 删格（canary 不陪葬）、运输层失败不删；
+ *      · ok:false 删格（索引行 + 条目键，canary 不陪葬）、运输层失败不删；
  *      · localStorage 拿不到：不崩，屏上仍有真答复。
  */
 
@@ -89,6 +104,72 @@ const replyOf = function (repo, commits, extra) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   0. 一只可计数 / 可失败的假 localStorage
+   ═══════════════════════════════════════════════════════════════════════════
+
+   real 浏览器给的是 Storage（getItem / setItem / removeItem / length / key(i)）。
+   这里按同一副 API 造一只「盘」，并记下每一次读、写（键 + 字符数）、删 —— 写入量
+   断言要靠它证明「改一格只写两处」。options 用来模拟降级现场：
+     · enumerate:false —— 没有 length / key（假 store 常见），孤儿回收必须跳过；
+     · remove:false    —— 没有 removeItem；
+     · disk.failSet    —— 一个 (key, body) => boolean 的闸，返回 true 时 setItem 抛
+                          QuotaExceededError。 */
+const makeDisk = function (options) {
+  const opts = options === undefined ? {} : options
+  const store = {}
+  const writes = []
+  const deletes = []
+  const reads = []
+  const disk = { store: store, writes: writes, deletes: deletes, reads: reads, failSet: null, api: null, doc: null }
+  const api = {
+    getItem: function (key) {
+      reads.push(key)
+      return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null
+    },
+    setItem: function (key, value) {
+      const body = String(value)
+      if (typeof disk.failSet === 'function' && disk.failSet(key, body) === true) {
+        throw new Error('QuotaExceededError')
+      }
+      writes.push({ key: key, chars: body.length })
+      store[key] = body
+    },
+  }
+  if (opts.remove !== false) {
+    api.removeItem = function (key) {
+      deletes.push(key)
+      delete store[key]
+    }
+  }
+  if (opts.enumerate !== false) {
+    Object.defineProperty(api, 'length', {
+      get: function () { return Object.keys(store).length },
+      configurable: true,
+    })
+    api.key = function (i) {
+      const keys = Object.keys(store)
+      return i >= 0 && i < keys.length ? keys[i] : null
+    }
+  }
+  disk.api = api
+  disk.doc = { defaultView: { localStorage: api } }
+  return disk
+}
+const entryKeysOf = function (disk, prefix) {
+  return Object.keys(disk.store).filter(function (key) { return key.indexOf(prefix) === 0 }).sort()
+}
+const indexRowsOf = function (disk, indexKey) {
+  const raw = disk.store[indexKey]
+  if (raw === undefined) return null
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : null
+  } catch (error) {
+    return null
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    1. 源码级世界
    ═══════════════════════════════════════════════════════════════════════════ */
 
@@ -106,10 +187,13 @@ const worldOf = function (doc) {
     + src10 + '\n' + src63 + '\n' + src63b + '\n'
     + 'return {'
     + ' logGraphStored: logGraphStored, logGraphTag: logGraphTag, logGraphKey: logGraphKey,'
+    + ' logGraphId: logGraphId, logGraphEntryKey: logGraphEntryKey,'
     + ' sanitizeLogGraphData: sanitizeLogGraphData, sanitizeLogGraphEntry: sanitizeLogGraphEntry,'
-    + ' sliceLogGraphData: sliceLogGraphData,'
-    + ' C: { KEY: LOG_GRAPH_KEY, MAX: LOG_GRAPH_MAX_ENTRIES, PER_REPO: LOG_GRAPH_MAX_PER_REPO,'
-    + '      ENTRY_BYTES: LOG_GRAPH_MAX_ENTRY_BYTES, TOTAL_BYTES: LOG_GRAPH_TOTAL_BYTES },'
+    + ' sanitizeLogGraphIndexRow: sanitizeLogGraphIndexRow, sliceLogGraphData: sliceLogGraphData,'
+    + ' C: { INDEX_KEY: LOG_GRAPH_INDEX_KEY, ENTRY_PREFIX: LOG_GRAPH_ENTRY_PREFIX,'
+    + '      LEGACY_KEY: LOG_GRAPH_LEGACY_KEY, MAX: LOG_GRAPH_MAX_ENTRIES,'
+    + '      PER_REPO: LOG_GRAPH_MAX_PER_REPO, ENTRY_BYTES: LOG_GRAPH_MAX_ENTRY_BYTES,'
+    + '      TOTAL_BYTES: LOG_GRAPH_TOTAL_BYTES },'
     + '}',
   )(
     { get: function () { return undefined }, effect: function (cb) { return cb() } },
@@ -127,43 +211,62 @@ const worldOf = function (doc) {
   return api
 }
 
-const api = worldOf(WORLD.fakeDoc)
-/* 每个用例取一份全新的层实例：模块内存镜像（map）归零、盘还是 WORLD.store ——
-   这正是「刷新页面」的语义。同一份实例跨用例会带着上一节的 map，测的就不是盘了。 */
-const layer = function () {
-  const st = worldOf(WORLD.fakeDoc).logGraphStored
-  /* 交 doc（10-state.js 的 localStore 靠它拿到 localStorage）—— 真页面里挂载
-     effect 干的就是这一句。 */
-  st.load(WORLD.fakeDoc)
+const api = worldOf(makeDisk().doc)
+const C = api.C
+const K_INDEX = C.INDEX_KEY
+const K_PREFIX = C.ENTRY_PREFIX
+const K_LEGACY = C.LEGACY_KEY
+const TAG_DEFAULT = api.logGraphTag({ maxCount: 200 })
+/* 每个用例取一份全新的层实例：内存镜像（索引 + 条目缓存）归零、盘还是那只 disk ——
+   这正是「刷新页面」的语义。load 交 doc（真页面里挂载 effect 干的就是这一句）。 */
+const layerOn = function (disk) {
+  const st = worldOf(disk.doc).logGraphStored
+  st.load(disk.doc)
   return st
 }
-const K = api.C.KEY
-const TAG_DEFAULT = api.logGraphTag({ maxCount: 200 })
-const rawCells = function (key) {
-  try { return WORLD.store[key] === undefined ? null : JSON.parse(WORLD.store[key]) } catch (error) { return null }
-}
-const rawCount = function (key) {
-  const cells = rawCells(key)
-  return cells === null ? 0 : Object.keys(cells).length
-}
-const resetWorld = function () {
-  delete WORLD.store[K]
-  WORLD.storeWrites.length = 0
+const pageOf = function (repo, count, tag, body) {
+  const list = []
+  for (let i = 0; i < count; i += 1) {
+    list.push(commitOf('c' + tag + String(i), 'subject ' + tag + ' ' + String(i), body === undefined ? {} : { body: body }))
+  }
+  return replyOf(repo, list, { maxCount: count })
 }
 
 console.log('')
-console.log('=== 1｜常量：键名、每仓容量、全局容量、两级字节预算 ===')
+console.log('=== 1｜常量：索引键 / 条目键前缀 / 旧键、每仓容量、全局容量、两级字节预算 ===')
 {
-  ok('键名 dsh.git-idea.log-graph（与 63 的三层同族命名）', K === 'dsh.git-idea.log-graph', { key: K })
+  ok('索引键 dsh.git-idea.log-graph.v2（与 63 的三层同族命名，v2 标记布局换代）',
+    K_INDEX === 'dsh.git-idea.log-graph.v2', { key: K_INDEX })
+  ok('条目键前缀 = 索引键 + 点（每个缓存格子一个键，如 …v2.1a2b3c4d）',
+    K_PREFIX === 'dsh.git-idea.log-graph.v2.' && api.logGraphEntryKey('1a2b3c4d') === 'dsh.git-idea.log-graph.v2.1a2b3c4d',
+    { prefix: K_PREFIX, sample: api.logGraphEntryKey('1a2b3c4d') })
+  ok('旧版整表键仍是 dsh.git-idea.log-graph（没有 .v2 后缀那个，load 时回收）',
+    K_LEGACY === 'dsh.git-idea.log-graph', { key: K_LEGACY })
   ok('每仓最多 2 个签名、全局最多 8 格（一条答复可能很大，按仓分格 + 全局上限）',
-    api.C.PER_REPO === 2 && api.C.MAX === 8, { perRepo: api.C.PER_REPO, max: api.C.MAX })
+    C.PER_REPO === 2 && C.MAX === 8, { perRepo: C.PER_REPO, max: C.MAX })
   ok('单条 1.5M、全表 3M（localStorage 全域约 5M 的余量）',
-    api.C.ENTRY_BYTES === 1500000 && api.C.TOTAL_BYTES === 3000000,
-    { entry: api.C.ENTRY_BYTES, total: api.C.TOTAL_BYTES })
+    C.ENTRY_BYTES === 1500000 && C.TOTAL_BYTES === 3000000,
+    { entry: C.ENTRY_BYTES, total: C.TOTAL_BYTES })
 }
 
 console.log('')
-console.log('=== 2｜签名：九个筛选字段逐个进签名，maxCount 不进 ===')
+console.log('=== 2｜短哈希 id：logGraphKey(repo, sig) 的 FNV-1a 32 位、八位十六进制 ===')
+{
+  const id = api.logGraphId('/r/a', TAG_DEFAULT)
+  ok('id 是八位十六进制（条目键按它拼，索引行只记它）', /^[0-9a-f]{8}$/.test(id), { id: id })
+  ok('同一个 repo + 签名永远同一个 id（稳定，刷新后还能命中）',
+    api.logGraphId('/r/a', TAG_DEFAULT) === id
+    && api.logGraphId('/r/a', TAG_DEFAULT) === api.logGraphId('/r/a', TAG_DEFAULT))
+  ok('仓库与签名任一不同，id 不同（八位足够区分本地的几格）',
+    api.logGraphId('/r/b', TAG_DEFAULT) !== id
+    && api.logGraphId('/r/a', api.logGraphTag({ search: 'fix' })) !== id,
+    { b: api.logGraphId('/r/b', TAG_DEFAULT), other: api.logGraphId('/r/a', api.logGraphTag({ search: 'fix' })) })
+  ok('logGraphKey 仍是 repo + \\u0000 + 签名（只作哈希输入，不再当 localStorage 的键）',
+    api.logGraphKey('/r/a', 'sig') === '/r/a\u0000sig')
+}
+
+console.log('')
+console.log('=== 3｜签名：九个筛选字段逐个进签名，maxCount 不进 ===')
 {
   ok('默认查询的签名形状：graph| + 九段（allRefs/ref/search/regex/案例/author/since/until/path）',
     TAG_DEFAULT === 'graph|0' + '\u0001'.repeat(8), { tag: JSON.stringify(TAG_DEFAULT) })
@@ -192,7 +295,7 @@ console.log('=== 2｜签名：九个筛选字段逐个进签名，maxCount 不�
 }
 
 console.log('')
-console.log('=== 3｜读入清洗：畸形答复整条丢，渲染要用的字段一个不裁 ===')
+console.log('=== 4｜读入清洗：畸形答复整条丢，渲染要用的字段一个不裁 ===')
 {
   const commit = commitOf('aaaa1111', 'tip commit', { parents: ['bbbb2222'], body: '正文第一行\n正文第二行', refs: 'HEAD -> main' })
   const parent = commitOf('bbbb2222', 'parent commit')
@@ -250,177 +353,421 @@ console.log('=== 3｜读入清洗：畸形答复整条丢，渲染要用的字�
     else console.log('    （未丢弃：' + name + '）')
   }
   ok('图的行/边结构不对也整条丢（' + Object.keys(badRows).length + ' 种）', rowDropped === Object.keys(badRows).length, { dropped: rowDropped })
-}
 
-console.log('')
-console.log('=== 4｜落盘形状、首帧命中、maxCount 截断、内容去重 ===')
-{
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
-  const nine = []
-  for (let i = 0; i < 400; i += 1) nine.push(commitOf('h' + String(i), 'subject ' + String(i)))
-  const page400 = replyOf('/r/a', nine, { maxCount: 400, hasMore: true })
-  layer().put('/r/a', TAG_DEFAULT, 400, page400)
-  const cells = rawCells(K)
-  ok('落盘形状：一格 = { repo, sig, page, data, at }（键 = 仓库 + \\u0000 + 签名）',
-    cells !== null && rawCount(K) === 1
-    && cells['/r/a' + '\u0000' + TAG_DEFAULT] !== undefined
-    && cells['/r/a' + '\u0000' + TAG_DEFAULT].repo === '/r/a'
-    && cells['/r/a' + '\u0000' + TAG_DEFAULT].page === 400
-    && typeof cells['/r/a' + '\u0000' + TAG_DEFAULT].at === 'number'
-    && typeof cells['/r/a' + '\u0000' + TAG_DEFAULT].bytes === 'number'
-    && cells['/r/a' + '\u0000' + TAG_DEFAULT].bytes > 0
-    && cells['/r/a' + '\u0000' + TAG_DEFAULT].data.commits.length === 400,
-    cells === null ? null : Object.keys(cells))
-
-  const half = layer().get('/r/a', TAG_DEFAULT, 200)
-  ok('maxCount=200 命中同一格（上次 400、这次 200 也命中）：只画前 200 条',
-    half !== null && half.commits.length === 200 && half.rows.length === 200 && half.maxCount === 200,
-    half === null ? null : { commits: half.commits.length, rows: half.rows.length, maxCount: half.maxCount })
-  ok('截断后 hasMore=true（后面还有，列表照旧给「加载更多」）', half !== null && half.hasMore === true,
-    half === null ? null : half.hasMore)
-  const full = layer().get('/r/a', TAG_DEFAULT, 400)
-  ok('maxCount=400 命中：整份 400 条', full !== null && full.commits.length === 400,
-    full === null ? null : full.commits.length)
-  ok('maxCount=600 不命中（盘上要得比这次少，可能缺后段提交 → 宁可当没垫）',
-    layer().get('/r/a', TAG_DEFAULT, 600) === null)
-  ok('别的仓库 / 别的签名都不命中（按仓库 + 查询签名分格）',
-    layer().get('/r/b', TAG_DEFAULT, 200) === null
-    && layer().get('/r/a', api.logGraphTag({ search: 'fix' }), 200) === null)
-
-  const writesBefore = WORLD.storeWrites.length
-  layer().put('/r/a', TAG_DEFAULT, 400, page400)
-  ok('内容级去重：同一份答复再 put 一次不写盘（setItem 计数不动）',
-    WORLD.storeWrites.length === writesBefore, { before: writesBefore, after: WORLD.storeWrites.length })
-  const changed = JSON.parse(JSON.stringify(page400))
-  changed.commits[0].subject = 'subject 0 (rewritten)'
-  layer().put('/r/a', TAG_DEFAULT, 400, changed)
-  const afterChange = rawCells(K)['/r/a' + '\u0000' + TAG_DEFAULT]
-  ok('内容变了才写：盘上换成了新 subject',
-    WORLD.storeWrites.length === writesBefore + 1 && afterChange.data.commits[0].subject === 'subject 0 (rewritten)',
-    { writes: WORLD.storeWrites.length, subject: afterChange.data.commits[0].subject })
-}
-
-console.log('')
-console.log('=== 5｜LRU：每仓 2 签、全局 8 格、队首淘汰 ===')
-{
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
-  const tags = ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9']
-  for (let i = 0; i < tags.length; i += 1) {
-    layer().put('/r/u' + String(i), tags[i], 200, replyOf('/r/u' + String(i), [commitOf('u' + String(i), 'u' + String(i))]))
+  const goodRow = api.sanitizeLogGraphIndexRow({ id: 'deadbeef', repo: '/r/a', sig: 'sig', page: 200, bytes: 123, at: 5 })
+  ok('索引行合法形状收下（id / repo / sig / page / bytes / at）',
+    goodRow !== null && goodRow.id === 'deadbeef' && goodRow.page === 200 && goodRow.bytes === 123,
+    goodRow)
+  const badRowsIndex = {
+    'id 不是八位十六进制': { id: 'XYZ', repo: '/r/a', sig: 's', page: 200, bytes: 1 },
+    'id 长度不对': { id: 'deadbee', repo: '/r/a', sig: 's', page: 200, bytes: 1 },
+    'repo 为空': { id: 'deadbeef', repo: '', sig: 's', page: 200, bytes: 1 },
+    'sig 不是字符串': { id: 'deadbeef', repo: '/r/a', sig: 7, page: 200, bytes: 1 },
+    'page 非正': { id: 'deadbeef', repo: '/r/a', sig: 's', page: 0, bytes: 1 },
+    'bytes 非正': { id: 'deadbeef', repo: '/r/a', sig: 's', page: 200, bytes: 0 },
   }
-  ok('全局 8 格：写第 9 格后只剩 8 格', rawCount(K) === 8, { count: rawCount(K) })
-  ok('队首淘汰：最早的 /r/u0 掉出，最新的 /r/u8 还在',
-    layer().get('/r/u0', 't1', 200) === null
-    && layer().get('/r/u8', 't9', 200) !== null)
-  ok('中间那几格原样还在（只淘汰队首那一格）',
-    layer().get('/r/u1', 't2', 200) !== null && layer().get('/r/u7', 't8', 200) !== null)
-
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
-  layer().put('/r/same', 'sigA', 200, replyOf('/r/same', [commitOf('a1', 'a')]))
-  layer().put('/r/same', 'sigB', 200, replyOf('/r/same', [commitOf('b1', 'b')]))
-  layer().put('/r/same', 'sigC', 200, replyOf('/r/same', [commitOf('c1', 'c')]))
-  ok('每仓 2 签：同一仓库写第 3 个签名顶掉最旧的那个（sigA 走、sigB/sigC 留）',
-    layer().get('/r/same', 'sigA', 200) === null
-    && layer().get('/r/same', 'sigB', 200) !== null
-    && layer().get('/r/same', 'sigC', 200) !== null
-    && rawCount(K) === 2, { count: rawCount(K) })
+  let indexDropped = 0
+  for (const name of Object.keys(badRowsIndex)) {
+    if (api.sanitizeLogGraphIndexRow(badRowsIndex[name]) === null) indexDropped += 1
+    else console.log('    （未丢弃：' + name + '）')
+  }
+  ok('畸形索引行逐项丢（' + Object.keys(badRowsIndex).length + ' 种）',
+    indexDropped === Object.keys(badRowsIndex).length, { dropped: indexDropped })
+  ok('索引行 at 畸形只记 0，不整行丢（at 只作记录）',
+    api.sanitizeLogGraphIndexRow({ id: 'deadbeef', repo: '/r/a', sig: 's', page: 200, bytes: 1, at: 'x' }).at === 0)
 }
 
 console.log('')
-console.log('=== 6｜字节预算：单条 1.5M 不写盘、全表 3M 按队首淘汰 ===')
+console.log('=== 5｜落盘形状：索引键 + 每格一个条目键；改一格只写两处（不再整表序列化） ===')
 {
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
+  const disk = makeDisk()
+  const st = layerOn(disk)
+  /* 8 格、每格 200 条带正文（约 90KB/格）—— 足够接近真机那份历史答复的量级。 */
+  const body = 'body line ' + 'y'.repeat(200)
+  for (let r = 0; r < 8; r += 1) st.put('/r/w' + String(r), TAG_DEFAULT, 200, pageOf('/r/w' + String(r), 200, 'w' + String(r), body))
+  const rows = indexRowsOf(disk, K_INDEX)
+  ok('索引是一个数组（有序，队尾最新），8 格 8 行',
+    rows !== null && Array.isArray(rows) && rows.length === 8, rows === null ? null : rows.length)
+  eq('索引行只有小字段 {id, repo, sig, page, bytes, at}（没有 data / commits）',
+    Object.keys(rows[0]).sort(), ['at', 'bytes', 'id', 'page', 'repo', 'sig'])
+  const id0 = api.logGraphId('/r/w0', TAG_DEFAULT)
+  ok('每格正文在自己的键里：dsh.git-idea.log-graph.v2.<id> = {repo, sig, page, data, bytes, at}',
+    disk.store[api.logGraphEntryKey(id0)] !== undefined
+    && JSON.parse(disk.store[api.logGraphEntryKey(id0)]).repo === '/r/w0'
+    && JSON.parse(disk.store[api.logGraphEntryKey(id0)]).data.commits.length === 200
+    && typeof JSON.parse(disk.store[api.logGraphEntryKey(id0)]).bytes === 'number',
+    { key: api.logGraphEntryKey(id0) })
+  ok('索引本身很小（8 行共 ' + disk.store[K_INDEX].length + ' 字符，而 8 格正文合计 '
+    + entryKeysOf(disk, K_PREFIX).reduce(function (sum, key) { return sum + disk.store[key].length }, 0) + ' 字符）',
+    disk.store[K_INDEX].length < 4096)
+  ok('索引行的 id 与 logGraphId(repo, sig) 一致，bytes 与条目长度同量级',
+    rows.every(function (row) { return row.id === api.logGraphId(row.repo, row.sig) })
+    && rows.every(function (row) { return Math.abs(disk.store[api.logGraphEntryKey(row.id)].length - row.bytes) < 30 }))
+
+  /* ── 写入量：改了第 4 格的第一个 subject，只应写「这一格 + 索引」两处 ── */
+  const changed = JSON.parse(JSON.stringify(pageOf('/r/w3', 200, 'w3', body)))
+  changed.commits[0].subject = 'subject w3 0 (rewritten)'
+  const tableBefore = JSON.stringify(Object.assign({}, ...indexRowsOf(disk, K_INDEX).map(function (row) {
+    return { [row.id]: disk.store[api.logGraphEntryKey(row.id)] }
+  })))
+  disk.writes.length = 0
+  st.put('/r/w3', TAG_DEFAULT, 200, changed)
+  const writes = disk.writes.slice()
+  const id3 = api.logGraphId('/r/w3', TAG_DEFAULT)
+  const writeKeys = writes.map(function (one) { return one.key }).sort()
+  const entryChars = disk.store[api.logGraphEntryKey(id3)].length
+  const indexChars = disk.store[K_INDEX].length
+  const writtenChars = writes.reduce(function (sum, one) { return sum + one.chars }, 0)
+  ok('改一格正好两次 setItem：条目键 + 索引键（整表不再被写一次）',
+    writes.length === 2
+    && writeKeys[0] === [api.logGraphEntryKey(id3), K_INDEX].sort()[0]
+    && writeKeys[1] === [api.logGraphEntryKey(id3), K_INDEX].sort()[1],
+    writeKeys)
+  ok('写入字符总量 ≈ 单格 + 索引（' + writtenChars + ' vs 单格 ' + entryChars + '，索引 ' + indexChars
+    + '），不到单格的 1.1 倍',
+    writtenChars <= Math.ceil(entryChars * 1.1), { written: writtenChars, entry: entryChars })
+  ok('同一份「整表」旧写法要写 ' + tableBefore.length + ' 字符，这次只写了它的 '
+    + Math.round((writtenChars / tableBefore.length) * 100) + '%',
+    writtenChars < tableBefore.length / 2, { written: writtenChars, table: tableBefore.length })
+  ok('盘上被改的那格换成新 subject，其余 7 格字节一字未动',
+    JSON.parse(disk.store[api.logGraphEntryKey(id3)]).data.commits[0].subject === 'subject w3 0 (rewritten)'
+    && JSON.parse(disk.store[api.logGraphEntryKey(api.logGraphId('/r/w0', TAG_DEFAULT))]).data.commits[0].subject === 'subject w0 0')
+
+  const beforeDedupe = disk.writes.length
+  st.put('/r/w3', TAG_DEFAULT, 200, changed)
+  ok('内容级去重：同一份答复再 put 一次连这一格与索引都不写',
+    disk.writes.length === beforeDedupe, { before: beforeDedupe, after: disk.writes.length })
+  const bumped = JSON.parse(JSON.stringify(changed))
+  bumped.commits[0].subject = 'subject w3 0 (third)'
+  st.put('/r/w3', TAG_DEFAULT, 200, bumped)
+  ok('内容变了才写：又是两次 setItem，索引仍只有 8 行（同一格没长出新行）',
+    disk.writes.length === beforeDedupe + 2 && indexRowsOf(disk, K_INDEX).length === 8,
+    { writes: disk.writes.length, rows: indexRowsOf(disk, K_INDEX).length })
+}
+
+console.log('')
+console.log('=== 6｜按需读：load 只读索引，get 才读那一格，第二次 get 不碰存储 ===')
+{
+  const disk = makeDisk()
+  const st1 = layerOn(disk)
+  st1.put('/r/a', TAG_DEFAULT, 200, pageOf('/r/a', 200, 'a'))
+
+  disk.reads.length = 0
+  const st2 = worldOf(disk.doc).logGraphStored
+  st2.load(disk.doc)
+  ok('load 一个条目键都没读（只探测旧键 + 读索引，挂载不再解析整表）',
+    disk.reads.filter(function (key) { return key.indexOf(K_PREFIX) === 0 }).length === 0,
+    disk.reads)
+  ok('load 只碰这两个键：旧整表键（探测后删）+ 索引键',
+    disk.reads.every(function (key) { return key === K_INDEX || key === K_LEGACY }), disk.reads)
+
+  disk.reads.length = 0
+  const hit = st2.get('/r/a', TAG_DEFAULT, 200)
+  ok('get 命中：才读那一个条目键（' + disk.reads.length + ' 次 getItem）',
+    hit !== null && hit.commits.length === 200 && disk.reads.length === 1
+    && disk.reads[0] === api.logGraphEntryKey(api.logGraphId('/r/a', TAG_DEFAULT)),
+    disk.reads)
+  disk.reads.length = 0
+  const again = st2.get('/r/a', TAG_DEFAULT, 200)
+  ok('同一格第二次 get 不再碰存储（命中缓存）', again !== null && disk.reads.length === 0, disk.reads)
+  disk.reads.length = 0
+  ok('page 不够（要 400、盘上 200）连条目都不读，直接当没垫',
+    st2.get('/r/a', TAG_DEFAULT, 400) === null && disk.reads.length === 0, disk.reads)
+  disk.reads.length = 0
+  ok('别的仓库 / 别的签名不命中，也不读任何条目',
+    st2.get('/r/z', TAG_DEFAULT, 200) === null
+    && st2.get('/r/a', api.logGraphTag({ search: 'fix' }), 200) === null
+    && disk.reads.length === 0, disk.reads)
+
+  /* 假 store 未实现条目键（索引说有一格、条目键根本不在）：load 照样成功。 */
+  const ghost = makeDisk()
+  const ghostId = api.logGraphId('/r/x', 'sig')
+  ghost.store[K_INDEX] = JSON.stringify([{ id: ghostId, repo: '/r/x', sig: 'sig', page: 200, bytes: 10, at: 1 }])
+  let threw = null
+  let st3 = null
+  try {
+    st3 = worldOf(ghost.doc).logGraphStored
+    st3.load(ghost.doc)
+  } catch (error) { threw = String(error && error.message) }
+  ok('索引有一格、条目键不在盘上：load 不崩、不解析（未实现条目也能 load 成功）', threw === null, { threw: threw })
+  ok('这种格 get 当没有（条目读不到就当场作废）', st3 !== null && st3.get('/r/x', 'sig', 200) === null)
+}
+
+console.log('')
+console.log('=== 7｜LRU：每仓 2 签、全局 8 格、队首淘汰连同条目键一起删 ===')
+{
+  const disk = makeDisk()
+  const st = layerOn(disk)
+  for (let i = 0; i < 9; i += 1) {
+    st.put('/r/u' + String(i), 't' + String(i + 1), 200, replyOf('/r/u' + String(i), [commitOf('u' + String(i), 'u' + String(i))]))
+  }
+  const rows = indexRowsOf(disk, K_INDEX)
+  ok('全局 8 格：写第 9 格后索引只剩 8 行', rows !== null && rows.length === 8, rows === null ? null : rows.length)
+  ok('LRU 队尾最新：最后一行是刚写的 /r/u8', rows[7].repo === '/r/u8' && rows[7].sig === 't9',
+    { last: rows[7].repo + '|' + rows[7].sig })
+  ok('队首淘汰：最早的 /r/u0 既不在索引里、条目键也删了（一个不留）',
+    rows.every(function (row) { return row.repo !== '/r/u0' })
+    && disk.store[api.logGraphEntryKey(api.logGraphId('/r/u0', 't1'))] === undefined,
+    entryKeysOf(disk, K_PREFIX))
+  ok('盘上条目键数量 = 索引行数（没有孤儿条目）',
+    entryKeysOf(disk, K_PREFIX).length === rows.length,
+    { keys: entryKeysOf(disk, K_PREFIX).length, rows: rows.length })
+  ok('中间那几格原样还在（只淘汰队首那一格）',
+    st.get('/r/u1', 't2', 200) !== null && st.get('/r/u7', 't8', 200) !== null)
+
+  const disk2 = makeDisk()
+  const st2 = layerOn(disk2)
+  st2.put('/r/same', 'sigA', 200, replyOf('/r/same', [commitOf('a1', 'a')]))
+  st2.put('/r/same', 'sigB', 200, replyOf('/r/same', [commitOf('b1', 'b')]))
+  st2.put('/r/same', 'sigC', 200, replyOf('/r/same', [commitOf('c1', 'c')]))
+  ok('每仓 2 签：同一仓库写第 3 个签名顶掉最旧的那个（sigA 走、sigB/sigC 留）',
+    st2.get('/r/same', 'sigA', 200) === null
+    && st2.get('/r/same', 'sigB', 200) !== null
+    && st2.get('/r/same', 'sigC', 200) !== null
+    && indexRowsOf(disk2, K_INDEX).length === 2,
+    { rows: indexRowsOf(disk2, K_INDEX).length })
+  ok('被顶掉的 sigA 条目键也删了', disk2.store[api.logGraphEntryKey(api.logGraphId('/r/same', 'sigA'))] === undefined)
+}
+
+console.log('')
+console.log('=== 8｜字节预算：单条 1.5M 不写盘、全表按索引 bytes 求和超 3M 按队首淘汰 ===')
+{
+  const disk = makeDisk()
+  const st = layerOn(disk)
   const bigBody = 'x'.repeat(8000)
   const huge = []
   for (let i = 0; i < 200; i += 1) huge.push(commitOf('big' + String(i), 'big ' + String(i), { body: bigBody }))
-  layer().put('/r/huge', TAG_DEFAULT, 200, replyOf('/r/huge', huge))
-  const hugeCells = rawCells(K)
-  const hugeBytes = hugeCells === null ? 0 : JSON.stringify(hugeCells).length
-  ok('单条超过 1.5M 就不写盘（这条约 ' + Math.round(hugeBytes / 1024) + 'KB；盘上一格都没有）',
-    hugeBytes === 0, { bytes: hugeBytes })
+  st.put('/r/huge', TAG_DEFAULT, 200, replyOf('/r/huge', huge))
+  const hugeRows = indexRowsOf(disk, K_INDEX)
+  ok('单条超过 1.5M 就整格不写盘：索引一行都没有、条目键也没有（不序列化到盘上）',
+    (hugeRows === null || hugeRows.length === 0) && entryKeysOf(disk, K_PREFIX).length === 0
+    && disk.writes.length === 0,
+    { rows: hugeRows === null ? null : hugeRows.length, writes: disk.writes.length })
 
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
+  const diskMid = makeDisk()
+  const stMid = layerOn(diskMid)
   const midBody = 'y'.repeat(5000)
   for (let r = 0; r < 4; r += 1) {
     const rows = []
     for (let i = 0; i < 200; i += 1) rows.push(commitOf('m' + String(r) + '_' + String(i), 'mid ' + String(i), { body: midBody }))
-    layer().put('/r/mid' + String(r), TAG_DEFAULT, 200, replyOf('/r/mid' + String(r), rows))
+    stMid.put('/r/mid' + String(r), TAG_DEFAULT, 200, replyOf('/r/mid' + String(r), rows))
   }
-  const midCells = rawCells(K)
-  const midBytes = midCells === null ? 0 : JSON.stringify(midCells).length
-  ok('全表超过 3M 就按队首淘汰到预算内（实际 ' + Math.round(midBytes / 1024) + 'KB、' + rawCount(K) + ' 格）',
-    midBytes <= api.C.TOTAL_BYTES && midBytes > 0 && rawCount(K) >= 1, { bytes: midBytes, count: rawCount(K) })
+  const midRows = indexRowsOf(diskMid, K_INDEX)
+  const midTotal = midRows.reduce(function (sum, row) { return sum + row.bytes }, 0)
+  ok('全表按索引里的 bytes 求和淘汰到 3M 内（索引 ' + midRows.length + ' 行、合计 '
+    + Math.round(midTotal / 1024) + 'KB）',
+    midTotal <= C.TOTAL_BYTES && midRows.length >= 1)
   ok('预算制裁掉的是最早的格，最新那一格必在（/r/mid3）',
-    layer().get('/r/mid3', TAG_DEFAULT, 200) !== null
-    && layer().get('/r/mid0', TAG_DEFAULT, 200) === null)
+    stMid.get('/r/mid3', TAG_DEFAULT, 200) !== null
+    && stMid.get('/r/mid0', TAG_DEFAULT, 200) === null)
+  ok('被淘汰的条目键同时删掉（盘上条目数 = 索引行数）',
+    entryKeysOf(diskMid, K_PREFIX).length === midRows.length,
+    { keys: entryKeysOf(diskMid, K_PREFIX).length, rows: midRows.length })
+  ok('索引写的是淘汰后的行（没有残留指向已删条目）',
+    midRows.every(function (row) { return diskMid.store[api.logGraphEntryKey(row.id)] !== undefined }))
 }
 
 console.log('')
-console.log('=== 7｜失效 drop：只删该仓该签名，没有该格不白写盘 ===')
+console.log('=== 9｜失效 drop：只删该仓该签名，索引行与条目键一起走，没有该格不白写盘 ===')
 {
-  resetWorld()
-  layer().load(WORLD.fakeDoc)
-  layer().put('/r/doomed', TAG_DEFAULT, 200, replyOf('/r/doomed', [commitOf('d1', 'd')]))
-  layer().put('/r/doomed', api.logGraphTag({ search: 'other' }), 200, replyOf('/r/doomed', [commitOf('d2', 'd2')]))
-  layer().put('/r/canary', TAG_DEFAULT, 200, replyOf('/r/canary', [commitOf('c1', 'c')]))
-  const beforeDrop = WORLD.storeWrites.length
-  layer().drop('/r/doomed', TAG_DEFAULT)
-  ok('drop 只删该仓该签名那一格，canary 与同仓别的签名都还在',
-    layer().get('/r/doomed', TAG_DEFAULT, 200) === null
-    && layer().get('/r/doomed', api.logGraphTag({ search: 'other' }), 200) !== null
-    && layer().get('/r/canary', TAG_DEFAULT, 200) !== null
-    && WORLD.storeWrites.length === beforeDrop + 1, { writes: WORLD.storeWrites.length })
-  layer().drop('/r/never', TAG_DEFAULT)
-  ok('drop 没有这一格时不白写一次盘', WORLD.storeWrites.length === beforeDrop + 1,
-    { writes: WORLD.storeWrites.length })
+  const disk = makeDisk()
+  const st = layerOn(disk)
+  st.put('/r/doomed', TAG_DEFAULT, 200, replyOf('/r/doomed', [commitOf('d1', 'd')]))
+  const otherSig = api.logGraphTag({ search: 'other' })
+  st.put('/r/doomed', otherSig, 200, replyOf('/r/doomed', [commitOf('d2', 'd2')]))
+  st.put('/r/canary', TAG_DEFAULT, 200, replyOf('/r/canary', [commitOf('c1', 'c')]))
+  const beforeDrop = disk.writes.length
+  st.drop('/r/doomed', TAG_DEFAULT)
+  const rows = indexRowsOf(disk, K_INDEX)
+  ok('drop 只删该仓该签名那一格（索引行与条目键都没了），canary 与同仓别的签名都还在',
+    st.get('/r/doomed', TAG_DEFAULT, 200) === null
+    && st.get('/r/doomed', otherSig, 200) !== null
+    && st.get('/r/canary', TAG_DEFAULT, 200) !== null
+    && disk.store[api.logGraphEntryKey(api.logGraphId('/r/doomed', TAG_DEFAULT))] === undefined
+    && disk.writes.length === beforeDrop + 1
+    && rows.length === 2,
+    { writes: disk.writes.length, rows: rows.length })
+  st.drop('/r/never', TAG_DEFAULT)
+  ok('drop 没有这一格时不白写一次盘', disk.writes.length === beforeDrop + 1,
+    { writes: disk.writes.length })
 }
 
 console.log('')
-console.log('=== 8｜盘上畸形条目：读入即丢，重写时也不复活 ===')
+console.log('=== 10｜一致性：孤儿回收、索引坏掉、旧键迁移、枚举不了也不崩 ===')
 {
-  resetWorld()
-  const goodReply = replyOf('/r/good', [commitOf('g1', 'still here')], { maxCount: 200 })
-  WORLD.store[K] = JSON.stringify({
-    '/r/good\u0000sig': { repo: '/r/good', sig: 'sig', page: 200, data: goodReply, at: 11 },
-    '/r/junk': 'nonsense',
-    '/r/commits-not-array': { repo: '/r/commits-not-array', sig: 'sig', page: 200, data: { ok: true, repo: '/r/commits-not-array', commits: 'x', rows: [], lanes: 1 } },
-    '/r/shape': { repo: '/r/shape', sig: 'sig', page: 200, data: { ok: true, repo: '/r/shape', commits: [commitOf('s1', 's')], rows: [], lanes: 1 } },
-    '/r/page': { repo: '/r/page', sig: 'sig', page: 'bad', data: goodReply },
-    '/r/ghost': { repo: '/r/ghost', sig: 'sig', page: 200, data: replyOf('/r/other', [commitOf('g2', 'ghost')]) },
-    '/r/at': { repo: '/r/at', sig: 'sig', page: 200, data: replyOf('/r/at', [commitOf('a9', 'at kept')]), at: 'bad' },
-  })
-  layer().load(WORLD.fakeDoc)
-  ok('合法那格读得到（键按 repo + sig 重建，不认盘上那个键）',
-    layer().get('/r/good', 'sig', 200) !== null
-    && layer().get('/r/good', 'sig', 200).commits[0].subject === 'still here')
-  ok('畸形条目读不到（不是对象 / commits 非数组 / rows 不等长 / page 非数）',
-    layer().get('/r/junk', 'sig', 200) === null
-    && layer().get('/r/commits-not-array', 'sig', 200) === null
-    && layer().get('/r/shape', 'sig', 200) === null
-    && layer().get('/r/page', 'sig', 200) === null)
-  ok('答复仓库与格子仓库不一致的账整条丢（手改 / 旧版账不许把 A 仓提交画到 B 仓下）',
-    layer().get('/r/ghost', 'sig', 200) === null)
-  ok('at 畸形只记 0（不整条丢）', layer().get('/r/at', 'sig', 200) !== null)
-  layer().put('/r/fresh', TAG_DEFAULT, 200, replyOf('/r/fresh', [commitOf('f1', 'f')]))
-  const afterWrite = rawCells(K)
-  ok('重写时畸形条目不复活：只留下合法的 good、at 与刚写的 fresh',
-    afterWrite !== null && Object.keys(afterWrite).length === 3
-    && afterWrite['/r/good' + '\u0000' + 'sig'] !== undefined
-    && afterWrite['/r/fresh' + '\u0000' + TAG_DEFAULT] !== undefined,
-    afterWrite === null ? null : Object.keys(afterWrite))
+  /* 孤儿回收：索引是唯一真账，前缀下不在索引里的条目键一律删掉。 */
+  const disk = makeDisk()
+  const st = layerOn(disk)
+  st.put('/r/keep', TAG_DEFAULT, 200, replyOf('/r/keep', [commitOf('k1', 'k')]))
+  const orphanId = 'deadbeef'
+  disk.store[K_PREFIX + orphanId] = JSON.stringify({ repo: '/r/orphan', sig: 'o', page: 200, data: replyOf('/r/orphan', [commitOf('o1', 'o')]), at: 1, bytes: 10 })
+  disk.store[K_LEGACY] = JSON.stringify({ '/r/old': { repo: '/r/old', sig: 'o', page: 200, data: replyOf('/r/old', [commitOf('x1', 'x')]), at: 1 } })
+  layerOn(disk)
+  ok('孤儿条目键（索引里没有的 ' + K_PREFIX + orphanId + '）load 后被删',
+    disk.store[K_PREFIX + orphanId] === undefined)
+  ok('旧版整表键 load 后被删（不做内容迁移，首帧允许冷一次）', disk.store[K_LEGACY] === undefined)
+  ok('索引里那一格还在，盘上只剩它一个条目键',
+    entryKeysOf(disk, K_PREFIX).length === 1, entryKeysOf(disk, K_PREFIX))
+
+  /* 索引坏掉：整层当无缓存，前缀键连索引键一起清干净。 */
+  const broken = makeDisk()
+  const brokenId = api.logGraphId('/r/broken', 's')
+  broken.store[K_INDEX] = '{not-a-json'
+  broken.store[K_PREFIX + brokenId] = '{"whatever":1}'
+  let threw = null
+  let stBroken = null
+  try {
+    stBroken = worldOf(broken.doc).logGraphStored
+    stBroken.load(broken.doc)
+  } catch (error) { threw = String(error && error.message) }
+  ok('索引整份 JSON 坏掉：load 不抛，整层当无缓存',
+    threw === null && stBroken.get('/r/broken', 's', 200) === null, { threw: threw })
+  ok('坏索引整层清空：索引键与前缀下的条目键一个不剩',
+    broken.store[K_INDEX] === undefined && entryKeysOf(broken, K_PREFIX).length === 0,
+    Object.keys(broken.store))
+
+  /* 索引不是数组（对象 / 字符串 / 数字）：同一处置。 */
+  const notArray = makeDisk()
+  notArray.store[K_INDEX] = JSON.stringify({ rows: [] })
+  notArray.store[K_PREFIX + api.logGraphId('/r/x', 's')] = '{}'
+  const stNotArray = layerOn(notArray)
+  ok('索引不是数组（{"rows":[]}）也整层当无缓存、前缀键清干净',
+    stNotArray.get('/r/x', 's', 200) === null
+    && notArray.store[K_INDEX] === undefined
+    && entryKeysOf(notArray, K_PREFIX).length === 0,
+    Object.keys(notArray.store))
+
+  /* 清空之后还能重新长出来（不是把这一层锁死）。 */
+  stNotArray.put('/r/x', 's', 200, replyOf('/r/x', [commitOf('x1', 'x')]))
+  ok('清空后 put 重新建索引与条目键（层没被锁死）',
+    stNotArray.get('/r/x', 's', 200) !== null && indexRowsOf(notArray, K_INDEX).length === 1)
+
+  /* 假 store 没有 length / key：孤儿回收跳过，不能崩。 */
+  const noEnum = makeDisk({ enumerate: false })
+  const stNoEnum = layerOn(noEnum)
+  stNoEnum.put('/r/ne', TAG_DEFAULT, 200, replyOf('/r/ne', [commitOf('n1', 'n')]))
+  noEnum.store[K_PREFIX + 'feedface'] = '{"junk":1}'
+  let noEnumThrew = null
+  let stNoEnum2 = null
+  try {
+    stNoEnum2 = worldOf(noEnum.doc).logGraphStored
+    stNoEnum2.load(noEnum.doc)
+  } catch (error) { noEnumThrew = String(error && error.message) }
+  ok('枚举不了（没有 length / key）：load 不崩，孤儿回收跳过',
+    noEnumThrew === null && noEnum.store[K_PREFIX + 'feedface'] !== undefined,
+    { threw: noEnumThrew })
+  ok('枚举不了时该命中的格照样命中', stNoEnum2.get('/r/ne', TAG_DEFAULT, 200) !== null)
+
+  /* 假 store 没有 removeItem：删索引行照做，不崩。 */
+  const noRemove = makeDisk({ remove: false })
+  const stNoRemove = layerOn(noRemove)
+  stNoRemove.put('/r/nr', TAG_DEFAULT, 200, replyOf('/r/nr', [commitOf('r1', 'r')]))
+  let noRemoveThrew = null
+  try { stNoRemove.drop('/r/nr', TAG_DEFAULT) } catch (error) { noRemoveThrew = String(error && error.message) }
+  ok('没有 removeItem：drop 不崩，索引行照样删（条目键留给下次孤儿回收）',
+    noRemoveThrew === null && indexRowsOf(noRemove, K_INDEX) !== null
+    && indexRowsOf(noRemove, K_INDEX).length === 0,
+    { threw: noRemoveThrew, rows: indexRowsOf(noRemove, K_INDEX) })
 }
 
 console.log('')
-console.log('=== 9｜降级：没有 doc / localStorage 为 null / setItem 抛异常 —— 不抛、不写 ===')
+console.log('=== 11｜哈希碰撞 / 手改：条目里的 repo·sig 与索引对不上，宁可不垫也不画错 ===')
 {
-  const noDoc = new Function('ctx', 'React', 'host', 'styles', 'console', 'document', 'window', 'fetch', 'liveBus', 'setTimeout', 'clearTimeout',
+  /* ① 索引行说这格是 /r/a + TAG，但条目键里的正文却是 /r/evil 的 —— 读入清洗会先丢一次，
+        这里再造一份「entry.repo 与 row.repo 对不上」的（清洗得过、但对不上）账。 */
+  const disk = makeDisk()
+  const id = api.logGraphId('/r/a', TAG_DEFAULT)
+  const evil = replyOf('/r/evil', [commitOf('e1', 'evil-commit')])
+  disk.store[K_PREFIX + id] = JSON.stringify({ repo: '/r/a', sig: TAG_DEFAULT, page: 200, data: evil, at: 1, bytes: 100 })
+  disk.store[K_INDEX] = JSON.stringify([{ id: id, repo: '/r/a', sig: TAG_DEFAULT, page: 200, bytes: 100, at: 1 }])
+  const st = layerOn(disk)
+  ok('条目里的答复仓库（/r/evil）与格子仓库（/r/a）不一致：这一格当没有（不画错）',
+    st.get('/r/a', TAG_DEFAULT, 200) === null)
+  ok('这条脏账还留在盘上没被误删（读路径不写盘），只是不进渲染',
+    disk.store[K_PREFIX + id] !== undefined)
+
+  /* ② 索引行指向的 id 是 (repo, sig) 的哈希，但行里记的是另一格（模拟碰撞 / 手改）。 */
+  const disk2 = makeDisk()
+  const id2 = api.logGraphId('/r/b', 'sigB')
+  disk2.store[K_INDEX] = JSON.stringify([{ id: id2, repo: '/r/other', sig: 'sigO', page: 200, bytes: 100, at: 1 }])
+  disk2.store[K_PREFIX + id2] = JSON.stringify({ repo: '/r/other', sig: 'sigO', page: 200, data: replyOf('/r/other', [commitOf('o1', 'other')]), at: 1, bytes: 100 })
+  const st2 = layerOn(disk2)
+  ok('索引行与请求的仓库对不上（碰撞）：不命中，也不去读别人的条目',
+    st2.get('/r/b', 'sigB', 200) === null)
+  ok('那一行没被误删（它可能真是别人的格）', indexRowsOf(disk2, K_INDEX).length === 1)
+
+  /* ③ put 遇到 id 被别的格占着：不抢别人的格。 */
+  const disk3 = makeDisk()
+  const id3 = api.logGraphId('/r/c', 'sigC')
+  disk3.store[K_INDEX] = JSON.stringify([{ id: id3, repo: '/r/other2', sig: 'sigO2', page: 200, bytes: 100, at: 1 }])
+  disk3.store[K_PREFIX + id3] = JSON.stringify({ repo: '/r/other2', sig: 'sigO2', page: 200, data: replyOf('/r/other2', [commitOf('o2', 'other2')]), at: 1, bytes: 100 })
+  const st3 = layerOn(disk3)
+  disk3.writes.length = 0
+  st3.put('/r/c', 'sigC', 200, replyOf('/r/c', [commitOf('c1', 'c')]))
+  ok('put 撞上别人的 id：宁可不写，也不覆盖别人的格',
+    disk3.writes.length === 0 && JSON.parse(disk3.store[K_PREFIX + id3]).repo === '/r/other2',
+    { writes: disk3.writes.length })
+}
+
+console.log('')
+console.log('=== 12｜写入失败：条目抛 → 索引里没有这格；索引抛 → 内存照常可用；都不崩 ===')
+{
+  /* 条目写失败（配额满）：这一格不进索引，旧条目也撤掉。 */
+  const disk = makeDisk()
+  const st = layerOn(disk)
+  st.put('/r/good', TAG_DEFAULT, 200, replyOf('/r/good', [commitOf('g1', 'g')]))
+  const failId = api.logGraphId('/r/full', TAG_DEFAULT)
+  const failKey = api.logGraphEntryKey(failId)
+  disk.failSet = function (key) { return key === failKey }
+  disk.writes.length = 0
+  let threw = null
+  try {
+    st.put('/r/full', TAG_DEFAULT, 200, replyOf('/r/full', [commitOf('f1', 'f')]))
+  } catch (error) { threw = String(error && error.message) }
+  ok('条目 setItem 抛配额异常：put 不把异常丢给面板，静默继续', threw === null, { threw: threw })
+  ok('这一格没落进索引（索引里只有 /r/good），条目键也不在',
+    indexRowsOf(disk, K_INDEX).length === 1
+    && indexRowsOf(disk, K_INDEX)[0].repo === '/r/good'
+    && disk.store[failKey] === undefined,
+    indexRowsOf(disk, K_INDEX))
+  ok('下次 get 这一格不命中（新实例重新 load 也不命中）',
+    st.get('/r/full', TAG_DEFAULT, 200) === null
+    && layerOn(disk).get('/r/full', TAG_DEFAULT, 200) === null)
+  ok('写失败不影响已有的格', st.get('/r/good', TAG_DEFAULT, 200) !== null)
+
+  /* 已有这一格、新一轮写失败：索引里那行要撤掉（不留指向空气的行）。 */
+  const disk2 = makeDisk()
+  const st2 = layerOn(disk2)
+  st2.put('/r/swap', TAG_DEFAULT, 200, replyOf('/r/swap', [commitOf('s1', 'v1')]))
+  const swapKey = api.logGraphEntryKey(api.logGraphId('/r/swap', TAG_DEFAULT))
+  disk2.failSet = function (key) { return key === swapKey }
+  st2.put('/r/swap', TAG_DEFAULT, 200, replyOf('/r/swap', [commitOf('s1', 'v2')]))
+  ok('已有格的新内容写失败：索引撤掉这一行、旧条目也删掉，get 不命中',
+    indexRowsOf(disk2, K_INDEX).length === 0 && disk2.store[swapKey] === undefined
+    && st2.get('/r/swap', TAG_DEFAULT, 200) === null,
+    { rows: indexRowsOf(disk2, K_INDEX) })
+
+  /* 索引写失败：条目写成功、内存账照常可用。 */
+  const disk3 = makeDisk()
+  const st3 = layerOn(disk3)
+  disk3.failSet = function (key) { return key === K_INDEX }
+  let threw3 = null
+  try {
+    st3.put('/r/idx', TAG_DEFAULT, 200, replyOf('/r/idx', [commitOf('i1', 'i')]))
+  } catch (error) { threw3 = String(error && error.message) }
+  ok('索引 setItem 抛：put 不抛，静默', threw3 === null, { threw: threw3 })
+  ok('索引写失败时条目照样落盘，内存账照常命中（下一次写再重写索引）',
+    disk3.store[api.logGraphEntryKey(api.logGraphId('/r/idx', TAG_DEFAULT))] !== undefined
+    && st3.get('/r/idx', TAG_DEFAULT, 200) !== null,
+    { hasEntry: disk3.store[api.logGraphEntryKey(api.logGraphId('/r/idx', TAG_DEFAULT))] !== undefined })
+}
+
+console.log('')
+console.log('=== 13｜降级：没有 doc / localStorage 为 null / 什么都写不进去 —— 不抛、不崩 ===')
+{
+  const noDocWorld = new Function('ctx', 'React', 'host', 'styles', 'console', 'document', 'window', 'fetch', 'liveBus', 'setTimeout', 'clearTimeout',
     'function diagLog() {}\nfunction healGitFloat() {}\n' + src10 + '\n' + src63 + '\n' + src63b + '\n'
-    + 'return { logGraphStored: logGraphStored, logGraphTag: logGraphTag }',
+    + 'return { logGraphStored: logGraphStored, logGraphTag: logGraphTag, logGraphId: logGraphId }',
   )(
     { get: function () { return undefined }, effect: function (cb) { return cb() } },
     WORLD.React,
@@ -431,14 +778,13 @@ console.log('=== 9｜降级：没有 doc / localStorage 为 null / setItem 抛�
   )
   let threw = null
   try {
-    noDoc.logGraphStored.load(undefined)
-    noDoc.logGraphStored.get('/r/a', TAG_DEFAULT, 200)
-    noDoc.logGraphStored.put('/r/a', TAG_DEFAULT, 200, replyOf('/r/a', [commitOf('a1', 'a')]))
-    noDoc.logGraphStored.drop('/r/a', TAG_DEFAULT)
+    noDocWorld.logGraphStored.load(undefined)
+    noDocWorld.logGraphStored.get('/r/a', TAG_DEFAULT, 200)
+    noDocWorld.logGraphStored.put('/r/a', TAG_DEFAULT, 200, replyOf('/r/a', [commitOf('a1', 'a')]))
+    noDocWorld.logGraphStored.drop('/r/a', TAG_DEFAULT)
   } catch (error) { threw = String(error && error.message) }
   ok('没有 doc（拿不到 localStorage）：四个入口都不抛、也不写任何地方', threw === null, { threw: threw })
 
-  const deniedStore = {}
   const deniedDoc = { defaultView: { localStorage: null } }
   const denied = worldOf(deniedDoc)
   threw = null
@@ -449,14 +795,17 @@ console.log('=== 9｜降级：没有 doc / localStorage 为 null / setItem 抛�
     denied.logGraphStored.put('/r/a', TAG_DEFAULT, 200, replyOf('/r/a', [commitOf('a1', 'a')]))
     denied.logGraphStored.drop('/r/a', TAG_DEFAULT)
   } catch (error) { threw = String(error && error.message) }
-  ok('localStorage 为 null（隐私模式同一类）：不抛、只留内存', threw === null && Object.keys(deniedStore).length === 0, { threw: threw })
+  ok('localStorage 为 null（隐私模式同一类）：不抛、只留内存', threw === null, { threw: threw })
 
-  const throwingSnapshots = []
+  const attempts = []
   const throwingDoc = {
     defaultView: {
       localStorage: {
         getItem: function () { return null },
-        setItem: function (k, v) { throwingSnapshots.push(k); throw new Error('QuotaExceededError') },
+        setItem: function (key) { attempts.push(key); throw new Error('QuotaExceededError') },
+        removeItem: function () { throw new Error('QuotaExceededError') },
+        length: 0,
+        key: function () { return null },
       },
     },
   }
@@ -465,9 +814,10 @@ console.log('=== 9｜降级：没有 doc / localStorage 为 null / setItem 抛�
   try {
     throwing.logGraphStored.load(throwingDoc)
     throwing.logGraphStored.put('/r/a', TAG_DEFAULT, 200, replyOf('/r/a', [commitOf('a1', 'a')]))
+    throwing.logGraphStored.drop('/r/a', TAG_DEFAULT)
   } catch (error) { threw = String(error && error.message) }
-  ok('setItem 抛配额异常：写入被吞掉（10-state 的 writeStored），put 不把异常丢给面板',
-    threw === null && throwingSnapshots.length === 1, { threw: threw, attempts: throwingSnapshots.length })
+  ok('什么都写不进去（setItem / removeItem 都抛）：不抛，put 只尝试这一格的键一次',
+    threw === null && attempts.length === 1, { threw: threw, attempts: attempts.length })
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -501,11 +851,48 @@ process.on('exit', function () {
 })
 const W = await import(harnessTmp)
 
-const K_GRAPH = K
 const K_APPLIED = 'dsh.git-idea.applied-repos'
 const REPO_A = '/tmp/ws'
 const REPO_B = '/tmp/ws2'
 const SIG_DEFAULT = api.logGraphTag({ maxCount: 200 })
+
+/* ── 盘上的 v2 布局在这只 store 里的读写（测试侧的眼睛） ── */
+const graphIndexRows = function () {
+  const raw = W.store[K_INDEX]
+  if (raw === undefined) return null
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : null
+  } catch (error) { return null }
+}
+const graphEntryOf = function (repo, sig) {
+  const rows = graphIndexRows()
+  if (rows === null) return null
+  const id = api.logGraphId(repo, sig)
+  const row = rows.find(function (one) { return one.id === id && one.repo === repo && one.sig === sig })
+  if (row === undefined) return null
+  const raw = W.store[api.logGraphEntryKey(id)]
+  if (raw === undefined) return null
+  try { return JSON.parse(raw) } catch (error) { return null }
+}
+const graphEntryKeyOf = function (repo, sig) { return api.logGraphEntryKey(api.logGraphId(repo, sig)) }
+/* 清掉全部 v2 键与旧键（每个面板用例从干净盘开始，再按需塞账）。 */
+const graphClear = function () {
+  for (const key of Object.keys(W.store)) {
+    if (key === K_INDEX || key === K_LEGACY || key.indexOf(K_PREFIX) === 0) delete W.store[key]
+  }
+}
+/* 直接按 v2 布局把一格塞进盘（等价于「上次运行写下的账」）。 */
+const graphSeed = function (repo, sig, page, data) {
+  const id = api.logGraphId(repo, sig)
+  const entry = { repo: repo, sig: sig, page: page, data: data, at: 1 }
+  const body = JSON.stringify(entry)
+  entry.bytes = body.length
+  W.store[api.logGraphEntryKey(id)] = JSON.stringify(entry)
+  const rows = graphIndexRows() === null ? [] : graphIndexRows()
+  rows.push({ id: id, repo: repo, sig: sig, page: page, bytes: entry.bytes, at: 1 })
+  W.store[K_INDEX] = JSON.stringify(rows)
+}
 
 /* 每次用例重新求值一整份 client：模块内存全新（open 位、settingsDoc、垫底账的内存
    镜像全部归零），localStorage（W.store）原样 —— 这正是「刷新页面」。 */
@@ -551,13 +938,6 @@ const subjectsOf = function (tree) { return W.byClass(tree, 'dsh-git-subject').m
 const panelText = function (tree) { return W.textOf(tree) }
 const graphCallsOf = function (inst) { return inst.calls.filter(function (c) { return c.method === 'git/graph' }) }
 const detailCallsOf = function (inst) { return inst.calls.filter(function (c) { return c.method === 'git/commit-detail' }) }
-const cellsLive = function () {
-  try { return W.store[K_GRAPH] === undefined ? null : JSON.parse(W.store[K_GRAPH]) } catch (error) { return null }
-}
-const cellOf = function (repo, sig) {
-  const cells = cellsLive()
-  return cells === null ? null : cells[repo + '\u0000' + sig]
-}
 const STORED3 = [
   commitOf('s1111111', 'stored-one', { parents: [] }),
   commitOf('s2222222', 'stored-two', { parents: ['s1111111'] }),
@@ -590,16 +970,16 @@ const gateOf = function () {
 }
 
 console.log('')
-console.log('=== 10｜冷启动无缓存：真读照发，答复落地后按「仓库 + 签名」落一格 ===')
+console.log('=== 14｜冷启动无缓存：真读照发，答复落地后落一格（索引行 + 条目键） ===')
 {
-  delete W.store[K_GRAPH]
+  graphClear()
   W.store[K_APPLIED] = JSON.stringify({ 's-1': REPO_A })
   W.fibers.clear()
-  const inst = evalInstance(function (method, args) {
+  const inst = evalInstance(function (method) {
     if (method === 'git/graph') return Promise.resolve(replyOf(REPO_A, STORED3))
     return null
   })
-  let tree = await mountPanel(inst, 'p113-cold')
+  const tree = await mountPanel(inst, 'p113-cold')
   const graphs = graphCallsOf(inst)
   ok('冷启动发了一次 git/graph（盘上没账，一切照旧）', graphs.length === 1,
     { calls: graphs.length })
@@ -609,19 +989,22 @@ console.log('=== 10｜冷启动无缓存：真读照发，答复落地后按「�
     graphs.length === 0 ? null : graphs[0].args)
   ok('答复画到屏上：三行盘账外的真数据', eq('（首屏三行）', subjectsOf(tree), ['stored-one', 'stored-two', 'stored-three']),
     subjectsOf(tree))
-  const cell = cellOf(REPO_A, SIG_DEFAULT)
-  ok('答复按「仓库 + 签名」落了一格：data 是答复规范化后的本体、page=200、at 是数',
-    cell !== null && cell.page === 200 && typeof cell.at === 'number'
-    && cell.data.commits.length === 3 && cell.data.commits[0].subject === 'stored-one'
-    && cell.sig === SIG_DEFAULT && cell.repo === REPO_A,
-    cell === null ? null : { page: cell.page, commits: cell.data.commits.length })
-  tree = null
+  const entry = graphEntryOf(REPO_A, SIG_DEFAULT)
+  const rows = graphIndexRows()
+  ok('答复按「仓库 + 签名」落了一行索引 + 一个条目键（data 是答复规范化后的本体、page=200、at 是数）',
+    entry !== null && entry.page === 200 && typeof entry.at === 'number'
+    && entry.data.commits.length === 3 && entry.data.commits[0].subject === 'stored-one'
+    && entry.sig === SIG_DEFAULT && entry.repo === REPO_A
+    && rows !== null && rows.length === 1 && rows[0].id === api.logGraphId(REPO_A, SIG_DEFAULT)
+    && typeof rows[0].bytes === 'number' && rows[0].bytes > 0,
+    entry === null ? null : { page: entry.page, commits: entry.data.commits.length, rows: rows })
+  ok('索引行不含 data（正文只在条目键里）', rows !== null && rows[0].data === undefined)
 }
 
 console.log('')
-console.log('=== 11｜二次挂载（刷新）首帧命中盘账：RPC 照发、答复覆盖、不替读者选 ===')
+console.log('=== 15｜二次挂载（刷新）首帧命中盘账：RPC 照发、答复覆盖、不替读者选 ===')
 {
-  /* 盘上已经有第 10 节写下的 STORED3 那格；这次让 RPC 扣住不放行。 */
+  /* 盘上已经有第 14 节写下的 STORED3 那一格；这次让 RPC 扣住不放行。 */
   const gate = gateOf()
   W.fibers.clear()
   const inst = evalInstance(function (method) { return gate.override(method) })
@@ -656,7 +1039,7 @@ console.log('=== 11｜二次挂载（刷新）首帧命中盘账：RPC 照发、
   ok('答复一到整份覆盖：屏上换成 fresh-one / fresh-two，盘账那三条消失',
     eq('（覆盖后两行）', subjectsOf(shown), ['fresh-one', 'fresh-two']) && subjectsOf(shown).indexOf('stored-one') < 0,
     subjectsOf(shown))
-  const swapped = cellOf(REPO_A, SIG_DEFAULT)
+  const swapped = graphEntryOf(REPO_A, SIG_DEFAULT)
   ok('盘账跟着换成新答复（下一次刷新垫的是新的）',
     swapped !== null && swapped.data.commits.length === 2 && swapped.data.commits[0].subject === 'fresh-one',
     swapped === null ? null : swapped.data.commits.map(function (c) { return c.subject }))
@@ -665,13 +1048,12 @@ console.log('=== 11｜二次挂载（刷新）首帧命中盘账：RPC 照发、
 }
 
 console.log('')
-console.log('=== 12｜加载更多：盘上 page=400、这次 maxCount=200 → 首帧画前 200 条且「加载更多」还在 ===')
+console.log('=== 16｜加载更多：盘上 page=400、这次 maxCount=200 → 首帧画前 200 条且「加载更多」还在 ===')
 {
   const many = []
   for (let i = 0; i < 400; i += 1) many.push(commitOf('many' + String(i), 'many-' + String(i)))
-  W.store[K_GRAPH] = JSON.stringify({
-    [REPO_A + '\u0000' + SIG_DEFAULT]: { repo: REPO_A, sig: SIG_DEFAULT, page: 400, data: replyOf(REPO_A, many, { maxCount: 400, hasMore: true }), at: 7 },
-  })
+  graphClear()
+  graphSeed(REPO_A, SIG_DEFAULT, 400, api.sanitizeLogGraphData(replyOf(REPO_A, many, { maxCount: 400, hasMore: true })))
   const gate = gateOf()
   W.fibers.clear()
   const inst = evalInstance(function (method) { return gate.override(method) })
@@ -689,12 +1071,11 @@ console.log('=== 12｜加载更多：盘上 page=400、这次 maxCount=200 → �
 }
 
 console.log('')
-console.log('=== 13｜多仓库：按仓库路径分格，切仓库不串味 ===')
+console.log('=== 17｜多仓库：按仓库路径分格，切仓库不串味 ===')
 {
-  W.store[K_GRAPH] = JSON.stringify({
-    [REPO_A + '\u0000' + SIG_DEFAULT]: { repo: REPO_A, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_A, STORED3), at: 1 },
-    [REPO_B + '\u0000' + SIG_DEFAULT]: { repo: REPO_B, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_B, [commitOf('b1111111', 'other-repo-one')]), at: 2 },
-  })
+  graphClear()
+  graphSeed(REPO_A, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_A, STORED3)))
+  graphSeed(REPO_B, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_B, [commitOf('b1111111', 'other-repo-one')])))
   W.store[K_APPLIED] = JSON.stringify({ 's-1': REPO_B })
   const gate = gateOf()
   W.fibers.clear()
@@ -705,22 +1086,21 @@ console.log('=== 13｜多仓库：按仓库路径分格，切仓库不串味 ===
   gate.release(replyOf(REPO_B, FRESH2))
   await W.wait(20)
   await W.renderUntilStable(W.makeElement(inst.panel, { sessionId: 's-1' }), 'p113-multi')
-  const cells = cellsLive()
+  const entryA = graphEntryOf(REPO_A, SIG_DEFAULT)
+  const entryB = graphEntryOf(REPO_B, SIG_DEFAULT)
   ok('两仓各一格：A 那份原样没被 B 的答复改写',
-    cells !== null && cells[REPO_A + '\u0000' + SIG_DEFAULT] !== undefined
-    && cells[REPO_A + '\u0000' + SIG_DEFAULT].data.commits[0].subject === 'stored-one'
-    && cells[REPO_B + '\u0000' + SIG_DEFAULT] !== undefined
-    && cells[REPO_B + '\u0000' + SIG_DEFAULT].data.commits[0].subject === 'fresh-one',
-    cells === null ? null : Object.keys(cells))
+    entryA !== null && entryA.data.commits[0].subject === 'stored-one'
+    && entryB !== null && entryB.data.commits[0].subject === 'fresh-one'
+    && graphIndexRows().length === 2,
+    { rows: graphIndexRows(), a: entryA === null ? null : entryA.data.commits[0].subject })
 }
 
 console.log('')
-console.log('=== 14｜ok:false 删格（canary 不陪葬）、运输层失败不删 ===')
+console.log('=== 18｜ok:false 删格（索引行 + 条目键，canary 不陪葬）、运输层失败不删 ===')
 {
-  W.store[K_GRAPH] = JSON.stringify({
-    [REPO_A + '\u0000' + SIG_DEFAULT]: { repo: REPO_A, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_A, STORED3), at: 1 },
-    [REPO_B + '\u0000' + SIG_DEFAULT]: { repo: REPO_B, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_B, FRESH2), at: 2 },
-  })
+  graphClear()
+  graphSeed(REPO_A, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_A, STORED3)))
+  graphSeed(REPO_B, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_B, FRESH2)))
   W.store[K_APPLIED] = JSON.stringify({ 's-1': REPO_A })
   W.fibers.clear()
   const inst = evalInstance(function (method) {
@@ -730,17 +1110,18 @@ console.log('=== 14｜ok:false 删格（canary 不陪葬）、运输层失败不
   const tree = await mountPanel(inst, 'p113-fail')
   ok('业务失败（不是仓库）照旧进横幅：列表说「不是 git 仓库」',
     panelText(tree).indexOf('不是 git 仓库') >= 0, { text: panelText(tree).slice(0, 120) })
-  const cells = cellsLive()
-  ok('ok:false 删掉该仓该签名那一格并落盘；另一个仓库的 canary 原样还在',
-    cells !== null && cells[REPO_A + '\u0000' + SIG_DEFAULT] === undefined
-    && cells[REPO_B + '\u0000' + SIG_DEFAULT] !== undefined,
-    cells === null ? null : Object.keys(cells))
+  const rows = graphIndexRows()
+  ok('ok:false 删掉该仓该签名那一格（索引行与条目键都没了）；另一个仓库的 canary 原样还在',
+    rows !== null && rows.length === 1 && rows[0].repo === REPO_B
+    && W.store[graphEntryKeyOf(REPO_A, SIG_DEFAULT)] === undefined
+    && graphEntryOf(REPO_B, SIG_DEFAULT) !== null,
+    { rows: rows, keys: Object.keys(W.store).filter(function (k) { return k.indexOf(K_PREFIX) === 0 }) })
 
   /* 运输层失败：请求本身 reject —— 盘账一个字节都不许动。 */
-  W.store[K_GRAPH] = JSON.stringify({
-    [REPO_A + '\u0000' + SIG_DEFAULT]: { repo: REPO_A, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_A, STORED3), at: 1 },
-  })
-  const transportBefore = W.store[K_GRAPH]
+  graphClear()
+  graphSeed(REPO_A, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_A, STORED3)))
+  const indexBefore = W.store[K_INDEX]
+  const entryBefore = W.store[graphEntryKeyOf(REPO_A, SIG_DEFAULT)]
   W.fibers.clear()
   const instReject = evalInstance(function (method) {
     if (method === 'git/graph') return Promise.reject(new Error('transport down'))
@@ -748,20 +1129,23 @@ console.log('=== 14｜ok:false 删格（canary 不陪葬）、运输层失败不
   })
   await mountPanel(instReject, 'p113-reject')
   ok('运输层失败：盘账字节一个没动（没有答复说清单错了就不删）',
-    W.store[K_GRAPH] === transportBefore, { same: W.store[K_GRAPH] === transportBefore })
+    W.store[K_INDEX] === indexBefore
+    && W.store[graphEntryKeyOf(REPO_A, SIG_DEFAULT)] === entryBefore,
+    { sameIndex: W.store[K_INDEX] === indexBefore })
   ok('运输层失败前读照发过（不是被盘账拦住了）', graphCallsOf(instReject).length === 1,
     { calls: graphCallsOf(instReject).length })
 }
 
 console.log('')
-console.log('=== 15｜localStorage 拿不到：不崩、不写，屏上仍有真答复 ===')
+console.log('=== 19｜localStorage 拿不到：不崩、不写，屏上仍有真答复 ===')
 {
   const savedView = W.fakeDoc.defaultView
   const savedStorage = savedView.localStorage
-  W.store[K_GRAPH] = JSON.stringify({
-    [REPO_A + '\u0000' + SIG_DEFAULT]: { repo: REPO_A, sig: SIG_DEFAULT, page: 200, data: replyOf(REPO_A, STORED3), at: 1 },
-  })
-  const seeded = W.store[K_GRAPH]
+  graphClear()
+  graphSeed(REPO_A, SIG_DEFAULT, 200, api.sanitizeLogGraphData(replyOf(REPO_A, STORED3)))
+  const indexBefore = W.store[K_INDEX]
+  const keyBefore = graphEntryKeyOf(REPO_A, SIG_DEFAULT)
+  const entryBefore = W.store[keyBefore]
   savedView.localStorage = null
   let tree = null
   let threw = null
@@ -781,12 +1165,13 @@ console.log('=== 15｜localStorage 拿不到：不崩、不写，屏上仍有真
   ok('屏上是真答复（不靠盘账）：三行提交照样画出来',
     tree !== null && eq('（无存储时的列表）', subjectsOf(tree), ['stored-one', 'stored-two', 'stored-three']),
     tree === null ? null : subjectsOf(tree))
-  ok('localStorage 为 null：盘上字节一个没动（静默只留内存）', W.store[K_GRAPH] === seeded,
-    { same: W.store[K_GRAPH] === seeded })
+  ok('localStorage 为 null：盘上字节一个没动（静默只留内存）',
+    W.store[K_INDEX] === indexBefore && W.store[keyBefore] === entryBefore,
+    { sameIndex: W.store[K_INDEX] === indexBefore })
 }
 
 console.log('')
-console.log('=== 16｜接线（源码级）：首帧垫底在历史读的 effect 里、答复落盘、挂载交 doc ===')
+console.log('=== 20｜接线（源码级）：首帧垫底在历史读的 effect 里、答复落盘、挂载交 doc ===')
 {
   const panelSrc = fs.readFileSync(ROOT + 'src/client/80-panel.js', 'utf8')
   ok('历史读的 effect 里先垫底：logGraphStored.get(seedRepo, graphTag, maxCount)',
@@ -804,6 +1189,8 @@ console.log('=== 16｜接线（源码级）：首帧垫底在历史读的 effect
   ok('垫底不碰选中：seed 那段没有 setSelected / setDetail / commit-detail',
     panelSrc.slice(panelSrc.indexOf('const seedRepo = '), panelSrc.indexOf('const busySeq = logBusyStart('))
       .indexOf('setSelected') < 0)
+  eq('对外 API 一字不变：load / get / put / drop（80-panel.js 一行都不用改）',
+    Object.keys(api.logGraphStored).sort(), ['drop', 'get', 'load', 'put'])
   const buildSrc = fs.readFileSync(ROOT + 'build.mjs', 'utf8')
   ok('新片段进了构建清单（build.mjs 的 client parts，排在 63 之后）',
     buildSrc.indexOf("'src/client/63b-logstore.js'") >= 0
