@@ -215,7 +215,7 @@ console.log('=== 命令页：add 与 commit 两笔都记「提交」，退出码
   await sh(`printf 'm-edited\\n' > m.txt`, R)
   await a.H('git/commit')({ repo: R, message: '记两笔', paths: ['m.txt'], sessionId: 'gp91-log' })
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp91-log', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   check('恰好两笔：add 与 commit，描述都是「提交」，退出码全 0'
     + '（实际 ' + panel.map((c) => c.description + '/' + String(c.exitCode)).join(' | ') + '）',
     panel.length === 2 && panel.every((c) => c.description === '提交' && c.exitCode === 0)

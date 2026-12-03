@@ -100,6 +100,9 @@ export const TARGETS = [
          与 63 的三层同宗（懒加载一次 / 读入清洗 / LRU / 写失败吞掉），只是键多一
          个查询签名维度、多一份字节预算。排在 63 之后只是因为读起来是同一条主题。 */
       'src/client/63b-logstore.js',
+      /* 63c 紧跟 63b：「命令」页那份快照的首帧垫底账（63-storedlists / 63b 同一套
+         先例）。键是工作区路径，不是会话 id —— 同一个工作区换个会话照样命中。 */
+      'src/client/63c-cmdlogstore.js',
       'src/client/64-branchhistory.js',
       'src/client/70-branchpicker.js',
       'src/client/78-actions.js',

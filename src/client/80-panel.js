@@ -3024,7 +3024,7 @@
          卸载，状态放组件里会随卸载丢掉 —— 放进面板的这个盒里，返回时原样回来。不做
          浏览器持久化：一次速览的临时姿势，记住了下次进来反倒像「少了几个文件」。 */
       const [allDiffBox] = React.useState(function () { return { folded: {}, scrollTop: 0 } })
-      /* ── blame 注解的读（git/blame，只读不进「命令」页）──
+      /* ── blame 注解的读（git/blame，只读；记录由中央层记成「读取」）──
 
          开关开着、且当前 diff 目标还没有它自己的读数时发一次；key 对不上（换文件、
          换提交、换仓库）就重读，同一目标的读数留在手里 —— 开关的翻转让窄条显隐，
@@ -3069,7 +3069,7 @@
          repoEpoch 是同一个问题，见 10-state.js）。opens 数面板打开过几次 —— 每次
          打开都算一次刷新时机，读数里记下自己是在第几次打开时发起的；open 只是
          「此刻开着吗」的备忘，面板藏起来时放掉，下次再开 opens 才会加一。 */
-      const [cmdLogBox] = React.useState(function () { return { seq: 0, opens: 0, open: false } })
+      const [cmdLogBox] = React.useState(function () { return { seq: 0, opens: 0, open: false, workspace: '' } })
       /* 合并后的长度上限：两次读之间命令再多，列表也不无限长 —— 与 Host 侧一页的
          量级（limit 500）比留足了余量，截掉的只是排序后最旧的尾巴。读的答复与
          liveBus 的推送走同一条合并路（57-cmdlog.js 的 cmdlogMergeRows）。 */
@@ -3435,6 +3435,12 @@
       useTreeVersion()
       const repoList = repoListForSession(sessionId)
       const effectiveRepo = appliedRepo.length > 0 ? appliedRepo : (repoOk ? text(work.repo) : '')
+      /* 命令页首帧垫底账的键：这个会话自己的工作区路径（与宿主 76-cmdlog.js 的归位
+         口径同一个 sessionWorkdir）。仓库清单还没落地时用 63c 里那条极小的
+         「会话 → 工作区」指针先找到同一个工作区那一格 —— 指针不承载记录数据，记录
+         永远按工作区路径存；等仓库清单答复到了，以 workspaceOf 的权威值为准。 */
+      const cmdLogWorkspace = workspaceOf(sessionId)
+      const cmdLogCacheWorkspace = cmdLogWorkspace.length > 0 ? cmdLogWorkspace : cmdlogHintGet(sessionId)
       const shownRepos = reposShown(repoList, effectiveRepo)
       const logSel = repoSelection(sessionId, 'log')
       const changeSel = repoSelection(sessionId, 'changes')
@@ -4836,8 +4842,18 @@
       const readCmdLog = function (at, opens) {
         cmdLogBox.seq += 1
         const seq = cmdLogBox.seq
+        /* 首帧垫底（63c-cmdlogstore.js）：盘上这个工作区上次那份快照，先画出来。
+           RPC 下面照发 —— 不拦读、不省读、不加轮询与定时器。盘账只在「手里还没有
+           任何列表」的那一格用；同一会话手里已有列表时一次都不读盘。 */
+        const seed = cmdLogCacheWorkspace.length > 0 ? cmdlogStoreLayer.get(cmdLogCacheWorkspace) : null
         setCmdLog(function (previous) {
           if (previous == null || previous.sessionId !== sessionId) {
+            if (seed != null) {
+              return {
+                sessionId: sessionId, commands: seed.rows, truncated: seed.clipped,
+                at: at, opens: opens, fromCache: true, cacheIds: seed.rows.map(function (one) { return String(one.id) }),
+              }
+            }
             return { sessionId: sessionId, loading: true, at: at, opens: opens }
           }
           /* 同一会话手里已有列表 → 后台刷新：列表原样留着，只挂 refreshing。
@@ -4845,10 +4861,44 @@
           if (Array.isArray(previous.commands) === true) {
             return Object.assign({}, previous, { at: at, opens: opens, refreshing: true })
           }
+          if (seed != null) {
+            return {
+              sessionId: sessionId, commands: seed.rows, truncated: seed.clipped,
+              at: at, opens: opens, refreshing: true, fromCache: true,
+              cacheIds: seed.rows.map(function (one) { return String(one.id) }),
+            }
+          }
           return { sessionId: sessionId, loading: true, at: at, opens: opens }
         })
         callHost('git/command-log', { sessionId: sessionId, limit: 500 }).then(function (data) {
           if (seq !== cmdLogBox.seq) return
+          /* 盘账的写入口（63c-cmdlogstore.js）：ok 答复按工作区落一格（put 内部再清洗
+             一遍、运行中的行丢掉、超预算就不写盘）；ok:false（读不了记录）删掉该
+             工作区的格并落盘；data 为空不当作业务失败（运输层失败走下面那个 catch，
+             同样不删，让下次刷新还有垫底）。工作区优先用答复里的（宿主刚从会话解出
+             来的权威路径），没有才用渲染期这份。 */
+          const replyWorkspace = data != null && text(data.workspace).length > 0
+            ? text(data.workspace)
+            : cmdLogCacheWorkspace
+          if (replyWorkspace.length > 0) {
+            if (data != null && data.ok === true) {
+              cmdlogHintPut(sessionId, replyWorkspace)
+              cmdlogStoreLayer.put(replyWorkspace, Array.isArray(data.commands) ? data.commands : [], { clipped: data.truncated === true })
+            } else if (data != null) {
+              /* ok:false 时宿主多半连工作区都没解出来（data.workspace 为空）：
+                 把这个会话可能对应的几个工作区都删一遍（答复里的、仓库清单已经
+                 解出来的、这条读发起时手里那份、指针里记的）。宁多删一格空盘，
+                 也不让错的记录在下一次刷新还魂。 */
+              const dropKeys = [replyWorkspace, cmdLogBox.workspace, cmdLogCacheWorkspace, cmdlogHintGet(sessionId)]
+              const seenDrop = {}
+              for (let i = 0; i < dropKeys.length; i += 1) {
+                const one = text(dropKeys[i])
+                if (one.length === 0 || seenDrop[one] === true) continue
+                seenDrop[one] = true
+                cmdlogStoreLayer.drop(one)
+              }
+            }
+          }
           setCmdLog(function (previous) {
             if (previous == null || previous.sessionId !== sessionId) return previous
             /* ok:false（确定不了会话工作区、RPC 本身失败……）是「读得了答复、读不了
@@ -4862,10 +4912,21 @@
               }
               return Object.assign({}, previous, { at: at, opens: opens, refreshing: false, error: said })
             }
+            /* 盘账垫出来的那几行在真答复面前整份换掉：只把它们从旧列表里摘出去
+               （在飞期间实时推送插进来的新行保留），再按行身份与答复合并。同一条命令
+               不会因为「盘上一份 + 答复一份」画两遍（id 相同，cmdlogMergeRows 去重）。 */
+            let base = previous.commands
+            if (Array.isArray(previous.cacheIds) === true) {
+              const cached = {}
+              for (let i = 0; i < previous.cacheIds.length; i += 1) cached[previous.cacheIds[i]] = true
+              base = (Array.isArray(base) ? base : []).filter(function (one) {
+                return one == null || cached[String(one.id)] !== true
+              })
+            }
             return {
               sessionId: sessionId,
               /* 增量合并，不是整表翻新：同 key 新答复为准，旧独有的行保留 */
-              commands: cmdlogMergeRows(previous.commands, Array.isArray(data.commands) ? data.commands : [], CMDLOG_LIVE_MAX),
+              commands: cmdlogMergeRows(base, Array.isArray(data.commands) ? data.commands : [], CMDLOG_LIVE_MAX),
               truncated: data.truncated === true,
               at: at,
               opens: opens,
@@ -4874,6 +4935,7 @@
           })
         }, function (failure) {
           if (seq !== cmdLogBox.seq) return
+          /* 运输层失败（请求本身没回来）：盘账一个字节都不删，让下次刷新还有垫底。 */
           setCmdLog(function (previous) {
             if (previous == null || previous.sessionId !== sessionId) return previous
             const said = failureText(failure)
@@ -4884,6 +4946,34 @@
           })
         })
       }
+
+      /* 工作区路径晚于面板首帧落地（仓库清单是异步扫回来的）：落地那一刻先看盘上
+         有没有这个工作区的快照，有就补画 —— 此时 git/command-log 可能还在飞，也可能
+         已经答完（那就不需要垫）。与上面 readCmdLog 里的垫底是同一格，不会重复：
+         手里已有 commands 就直接返回。 */
+      React.useEffect(function () {
+        if (props.active !== true || props.ready !== true) return undefined
+        if (cmdLogCacheWorkspace.length === 0) return undefined
+        const seed = cmdlogStoreLayer.get(cmdLogCacheWorkspace)
+        if (seed == null) return undefined
+        setCmdLog(function (previous) {
+          if (previous != null && previous.sessionId === sessionId
+            && (Array.isArray(previous.commands) === true || previous.error != null)) return previous
+          return {
+            sessionId: sessionId, commands: seed.rows, truncated: seed.clipped,
+            at: freshAt, opens: cmdLogBox.opens, fromCache: true,
+            cacheIds: seed.rows.map(function (one) { return String(one.id) }),
+          }
+        })
+        return undefined
+      }, [props.active, props.ready, sessionId, cmdLogCacheWorkspace])
+
+      /* 工作区路径的权威值一旦落地就记进 box：命令记录答复可能比仓库清单晚，答复
+         里又不一定带 workspace（ok:false 就带不了），落盘 / 删格要有这个值兜底。
+         放 effect 里而不是渲染期，纯为了不写渲染副作用。 */
+      React.useEffect(function () {
+        if (cmdLogWorkspace.length > 0) cmdLogBox.workspace = cmdLogWorkspace
+      }, [cmdLogWorkspace])
 
       /* 什么时候该发读：手里那份读数「过期」了才发 —— 过期有三种形状，各有各的
          时机。换会话（对不上 sessionId）：当作未读，重新生成；新的一次打开（读数
@@ -5214,6 +5304,29 @@
            63b-logstore.js 的 logGraphStored.load，懒加载一次，随后的首帧垫底读就能
            命中（与上面 loadStoredLists 同一排、同一条先例）。 */
         logGraphStored.load(doc)
+        /* 「命令」页那份快照的首帧垫底账同在这里交 doc：63c-cmdlogstore.js 的
+           cmdlogStoreLayer.load，懒加载一次，随后的首帧垫底读就能命中（与上面两
+           排同一先例）。 */
+        cmdlogStoreLayer.load(doc)
+        /* 面板先于 chip 到场时，doc 是在这一句才交进来的：上面那些「首帧垫底」
+           effect 可能已经用空 store 跑过一遍。这里补一次：工作区路径（或指针）此刻
+           能不能找到那一格，找到就 setCmdLog 画出来 —— 触发的那次重画也会把
+           cmdLogCacheWorkspace 从空串换成指针里的值。手里已经有真列表 / 错误就不动。 */
+        const seedWorkspace = cmdLogWorkspace.length > 0 ? cmdLogWorkspace : cmdlogHintGet(sessionId)
+        if (seedWorkspace.length > 0) {
+          const seed = cmdlogStoreLayer.get(seedWorkspace)
+          if (seed != null) {
+            setCmdLog(function (previous) {
+              if (previous != null && previous.sessionId === sessionId
+                && (Array.isArray(previous.commands) === true || previous.error != null)) return previous
+              return {
+                sessionId: sessionId, commands: seed.rows, truncated: seed.clipped,
+                at: freshAt, opens: cmdLogBox.opens, fromCache: true,
+                cacheIds: seed.rows.map(function (one) { return String(one.id) }),
+              }
+            })
+          }
+        }
         loadPluginConfig()
         /* 面板先于 chip 到场时的兜底：后端账这一问也在这里发（appliedAsked 去重，
            与 chip 谁先到都只问一次）。 */
@@ -5409,7 +5522,7 @@
          HEAD。菜单项的置灰与 title 说的原因（已推送要强推 / 不在当前分支历史上 /
          根提交暂不支持）全从这份答复读；没回来之前「编辑提交消息…」等改写项一律
          置灰 —— 菜单先开、体检后到，置灰变可用是肉眼可见的一帧，比放行一个查
-         过会失败的动作诚实。只读不进「命令」页；失败折成 {ok:false} 存着，菜单
+         过会失败的动作诚实。只读（记录由中央层记成「读取」）；失败折成 {ok:false} 存着，菜单
          项照旧置灰并说「检查没通过」的原因。 */
       React.useEffect(function () {
         if (ctxMenu === null || ctxMenu.kind !== 'commit' || ctxMenu.check !== null) return undefined

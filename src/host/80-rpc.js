@@ -233,9 +233,10 @@ onRpc('git/identity', function (input) { return identitySnapshot(input) })
 onRpc('git/identity-save', function (input) { return identitySave(input) })
 
 /* 本项目的 git 配置（面板「配置」页，74-identity.js）：四个键各答 local / global /
-   生效与来源；写只进这个仓库的 .git/config。两条都是设置类动作，不进「命令」页
-   （git/identity-save 同一个先例）：写的是 git 的配置而不是仓库内容，watcher 也不
-   会看见它，记进命令页只是噪音。 */
+   生效与来源；写只进这个仓库的 .git/config。改写（`git config <键> <值>`）是设置类
+   动作，中央层按形状跳过、不进「命令」页（git/identity-save 同一个先例）：它写的是
+   git 的配置而不是仓库内容，watcher 也不会看见它；读取（--get / --list）照常是
+   kind:'read' 的「读配置」。 */
 onRpc('git/project-config', function (input) { return projectConfigSnapshot(input) })
 
 onRpc('git/project-config-save', function (input) { return projectConfigSave(input) })
@@ -381,7 +382,8 @@ onRpc('git/diff', function (input) { return readFileDiff(input) })
 /* 文件右键菜单「复制完整差异」（客户端 61-filemenu.js 的菜单，80-panel.js 接的
    动作）：readFileDiff 的同一条 diffArgv，但不套展示截断（「完整」是硬要求，
    超上限整件事不发生），答复多带一份面向 AI 的头部与拼好的全文（68-detail.js
-   readPatchText）。只读、不进缓存、不进「命令」页 —— 与 git/diff 同一条理由。 */
+   readPatchText）。只读、不进缓存 —— 与 git/diff 同一条理由；读记录由中央层照常
+   记（kind:'read'）。 */
 onRpc('git/patch-text', function (input) { return readPatchText(input) })
 
 /* 行号右键「使用 Git 退溯注解」（客户端 55-diff.js 的窄条注解）：git blame
@@ -417,8 +419,9 @@ onRpc('git/conflict-save', function (input) { return conflictSave(input) })
 onRpc('git/untracked', function (input) { return readUntrackedTree(input) })
 
 /* 变更类 RPC 各自带一个中文名（desc），随 panelMutate / quickRun 记进「命令」页
-   （77-cmdrec.js）—— 那一页的描述列说的就是它。读类的 RPC 不带：读不记录，否则
-   watcher 每 3 秒一刷，整页都是噪音。 */
+   （77-cmdrec.js）—— 那一页的描述列说的就是它。读类的 RPC 不带：读没有调用点
+   意图可借，由中央执行层（10-shell.js / 77-cmdrec.js）按子命令起中文名，记成
+   kind:'read'；变更作用域里的读会被中央层跳过，不会与这一条重复。 */
 onRpc('git/stage', function (input) {
   const paths = panelPaths(input)
   if (paths.length === 0) return { ok: false, error: 'no paths given' }
@@ -566,8 +569,8 @@ onRpc('git/checkout', async function (input) {
    switchBranch 的 create 形状 —— `git switch -c <本地名> --track <远端全名>`，
    与客户端两条显式路走的是同一句命令，绑定不再靠运气。
 
-   三次探针全是读，直接用 git()，不经 cmdrecGit —— 读不进「命令」页，页里只留
-   真正动分支的那一次 switch。探针只在退出码 0（有）/ 1（没有）时给出结论，之外
+   三次探针全是读，直接用 git()，不经 cmdrecGit —— 它们会由中央层记成读记录
+   （kind:'read'），页里另有真正动分支的那一次 switch（kind:'change'）。探针只在退出码 0（有）/ 1（没有）时给出结论，之外
    （git 缺失、不是仓库、ref 名非法）等于没答上来：不替读者猜，返回 null 落回裸
    switchBranch —— git 的原话就是事实，解析是加餐，不能变成新的门槛。
 
@@ -776,7 +779,7 @@ onRpc('git/fetch', async function (input) {
    reset --hard 的 @{u}，只对「在某个分支上、且分支有上游」的情形有意义。上游
    问不到的两种情形在这里用人话说出来（git/pull 的 no-upstream 先例话术），
    git 的天书不直接上屏；问上来返回 upstream（origin/main 这样的短名）。读是
-   两条只读命令，不进「命令」页。 */
+   两条只读命令（各自进「命令」页，kind:'read'）。 */
 async function upstreamOfCurrentBranch(input) {
   const args = argsFor(input)
   const head = await git(args, ['symbolic-ref', '--quiet', '--short', 'HEAD'], null, {})
@@ -863,8 +866,8 @@ onRpc('git/pull', async function (input) {
      前面先说这件事、把 git stash list 的找回办法讲出来（commandDetail 先念
      stderr，错误条上读到的第一句是人话）；pop 撞冲突时 git 自己会把 stash 条目
      留着（丢不掉），答复带 popConflict:true，由界面把出路说全。干净的工作区跳过
-     stash（没有改动可收，两步白跑）。开头的 status 是读，不进「命令」页；三步
-     变更各记一笔（desc 与「拉取」区分开）。 */
+     stash（没有改动可收，两步白跑）。开头的 status 是读（中央层记成 kind:'read'）；
+     三步变更各记一笔（desc 与「拉取」区分开）。 */
   if (input != null && input.stashFirst === true) {
     const asked = await upstreamOfCurrentBranch(input)
     if (asked.fail === true) return asked.reply
@@ -972,7 +975,7 @@ onRpc('git/pull', async function (input) {
 
 /* 推送前的预览（66-refs.js 的 pushPreviewSnapshot）：两段式推送第一段要的「将推
     哪些提交」清单。只读、进读缓存（寿命与 refs 同一条，理由在那边）；不带 desc
-    —— 读不进「命令」页，与 stage 那条注释说的是同一句。 */
+    —— 读记录由中央层按子命令起名（数领先落后），与 stage 那条注释说的是同一句。 */
 onRpc('git/push-preview', function (input) { return pushPreviewSnapshot(input) })
 
 onRpc('git/push', async function (input) {
@@ -1260,7 +1263,7 @@ onRpc('git/drop', function (input) { return dropRun(input, '删除提交') })
 onRpc('git/soft-undo', function (input) { return softUndoRun(input, '撤销提交') })
 
 /* 历史页右键的三条（78-actions.js 底下那一段）：edit-check 与 commit-messages 是
-    只读的体检与取消息（不进「命令」页，与所有读同一个规矩）；reword 是改写，
+    只读的体检与取消息（中央层记成 kind:'read'）；reword 是改写，
     安全链与命令页记录都在 rewordRun 里，desc 是它在「命令」页的名字。 */
 onRpc('git/edit-check', function (input) { return editCheckSnapshot(input) })
 

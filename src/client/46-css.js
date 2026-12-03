@@ -1053,6 +1053,10 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-cmdfilter{flex:1 1 auto;min-width:80px;border:1px solid var(--dsw-alias-border-l1);border-radius:5px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;padding:2px 6px;outline:none}
 .dsh-git-cmdfilter:focus{border-color:var(--dsw-alias-brand-primary)}
 .dsh-git-cmdfilter::placeholder{color:var(--dsw-alias-label-secondary)}
+/* 类型筛子（全部 / 变更 / 读取）：与过滤框同一排、同一样式家族；宽度跟内容走，
+   不给它抢过滤框的地方。 */
+.dsh-git-cmdkindsel{flex:none;border:1px solid var(--dsw-alias-border-l1);border-radius:5px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;padding:2px 4px;outline:none;cursor:pointer}
+.dsh-git-cmdkindsel:focus{border-color:var(--dsw-alias-brand-primary)}
 .dsh-git-cmdlist{flex:1;min-height:0;overflow:auto;padding:4px 0}
 .dsh-git-cmdline{display:flex;align-items:center;gap:8px;padding:2px 8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}
 .dsh-git-cmdline:hover{background:var(--dsw-alias-bg-layer-2)}
@@ -1070,7 +1074,14 @@ textarea.dsh-git-input{resize:vertical}
 /* 100px 放得下最长的 YYYY-MM-DD HH:mm（10px 的表格数字），今天的那种短格式
    留白 —— 列对齐了，扫一眼就是时间轴。 */
 .dsh-git-cmdtime{flex:none;width:100px;font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-/* 耗时列紧跟时间列：固定最小宽（「运行中」三个字也放得下）加表格数字，一列耗时
+/* 类型列：固定 36px（「变更 / 读取」两个汉字放得下），徽标本身带一圈边框，窄面板
+   上也不跟命令文本抢地方。变更用品牌色（这一行动过仓库），读取用次级色 —— 一眼
+   扫下去，动过仓库的那几行先跳出来。 */
+.dsh-git-cmdkindhead{flex:none;width:36px;text-align:center}
+.dsh-git-cmdkind{flex:none;width:36px;box-sizing:border-box;text-align:center;font-size:10px;line-height:15px;border:1px solid currentColor;border-radius:3px}
+.dsh-git-cmdkind-change{color:var(--dsw-alias-brand-primary)}
+.dsh-git-cmdkind-read{color:var(--dsw-alias-label-secondary)}
+/* 耗时列紧跟类型列：固定最小宽（「运行中」三个字也放得下）加表格数字，一列耗时
    才对得齐；flex:none，命令文本那格自带 min-width:0 先收缩 —— 窄面板先挤命令
    文本，耗时格不破版。 */
 .dsh-git-cmddur{flex:none;min-width:48px;text-align:right;font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}

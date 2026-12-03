@@ -302,8 +302,9 @@ async function readFileDiff(input) {
      普通文本行（unified diff 的正文从 `diff --git` 才开始，git apply 本来就忽略
      前面的杂行），粘进对话框不需要任何附加说明就能自解释。
 
-   与 git/diff 同一条理由：不进读缓存、不进「命令」页 —— 这是读者正盯着的那份
-   改动，读到旧的反而误事；读不记录，否则整页都是噪音。 */
+   与 git/diff 同一条理由：不进读缓存 —— 这是读者正盯着的那份改动，读到旧的反而
+   误事。它仍是插件执行的一条读命令，由中央执行层（10-shell.js）记进「命令」页，
+   kind:'read'、desc 按子命令（看差异）。 */
 const PATCH_MODES = ['commit', 'range', 'staged', 'worktree', 'untracked']
 const PATCH_TEXT_MAX_BYTES = 16777216
 /* 提交正文进头部的封顶：一条几万字的提交信息不该把整份复制文本撑爆。按字符截
@@ -464,8 +465,8 @@ async function readPatchText(input) {
    的 sha 可能带 ^ 前缀，元数据区另有 boundary 行，两处都认）；filename 复用段
    （同一个提交的第二批行不再重复元数据，只有头行 —— 按 sha 复用第一次的答案）。
 
-   只读、不进读缓存、不进「命令」页 —— 与 git/diff 同一条理由：这是读者正盯着
-   的那份文件，读到旧的反而误事。 */
+   只读、不进读缓存 —— 与 git/diff 同一条理由：这是读者正盯着的那份文件，读到
+   旧的反而误事。读记录照常进「命令」页（中央层记，kind:'read'、desc「逐行追溯」）。 */
 const BLAME_MAX_BYTES = 16777216
 const BLAME_HEAD = /^(\^?)([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$/
 const BLAME_META = /^(author|author-mail|author-time|author-tz|committer|committer-mail|committer-time|committer-tz|summary|boundary|previous|filename)(?: (.*))?$/
@@ -1369,7 +1370,15 @@ async function panelMutate(input, argv, options) {
      展示串与 result.command 同一个式子 —— gitExe 在处理函数跑之前就定好了（见 80-rpc.js
      的 onRpc），先后一致。 */
   const record = cmdrecBegin(input, opts.desc, gitExe + ' ' + argv.join(' '), requested)
-  const result = await runner(argsFor(input), argv, null, opts.spawn == null ? {} : opts.spawn)
+  let result
+  try {
+    result = await runner(argsFor(input), argv, null, opts.spawn == null ? {} : opts.spawn)
+  } catch (error) {
+    /* 关作用域：命令抛错（运输层失败）时也要结束这一行，否则后面所有读都会被
+       当成「已在变更里」而不记录（见 77-cmdrec.js 的 cmdrecScopeDepth）。 */
+    cmdrecFinish(record, null)
+    throw error
+  }
   cmdrecFinish(record, result.exitCode)
   /* Unconditionally, not only on success: a conflicting cherry-pick, merge or
      revert changes the index and the working tree and then exits non-zero, so

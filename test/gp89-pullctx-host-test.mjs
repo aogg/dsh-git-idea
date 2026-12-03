@@ -159,15 +159,17 @@ console.log('=== stashFirst：脏工作区（含未跟踪）→ 三步都跑、�
     atStatus >= 0 && atPush > atStatus && atPull > atPush && atPop > atPush
     && findGit(seen, /git 'stash' 'push'/).length === 1 && findGit(seen, /git 'stash' 'pop'/).length === 1)
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp89-dirty', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   check('命令页恰好三笔：暂存改动(拉取前)、拉取、恢复暂存(拉取后)，退出码全 0'
     + '（实际 ' + panel.map((c) => c.description + '/' + String(c.exitCode)).join(' | ') + '）',
     panel.length === 3
     && panel.some((c) => c.description === '暂存改动(拉取前)' && /stash push -u/.test(c.command) && c.exitCode === 0)
     && panel.some((c) => c.description === '拉取' && c.command === 'git pull' && c.exitCode === 0)
     && panel.some((c) => c.description === '恢复暂存(拉取后)' && c.command === 'git stash pop' && c.exitCode === 0))
-  check('status 那次读不进命令页（读不记，变更才记）',
-    panel.every((c) => c.command.indexOf("'status'") < 0 && c.command.indexOf('symbolic-ref') < 0))
+  const readRows = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.kind === 'read') : []
+  check('status / symbolic-ref 这类读现在是「命令」页的 kind:read 记录（不再混进变更计数）',
+    readRows.some((c) => /(^|\s)status(\s|$)/.test(c.command))
+    && readRows.some((c) => /(^|\s)symbolic-ref(\s|$)/.test(c.command)))
   await sh('git checkout -q -- mine.txt && rm -f untracked.txt', R)
 }
 
@@ -187,7 +189,7 @@ console.log('=== stashFirst：干净工作区 → 无 stash 步，命令页没�
   check('远端那笔照样进来（peerlog 里有 remote-2 提交）',
     /remote-2/.test((await sh('git log --format=%s origin/main', R)).out))
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp89-clean', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   check('命令页只有「拉取」一笔：没有「暂存改动(拉取前)」也没有「恢复暂存(拉取后)」'
     + '（实际 ' + panel.map((c) => c.description).join(' | ') + '）',
     panel.length === 1 && panel[0].description === '拉取' && panel[0].exitCode === 0)
@@ -221,7 +223,7 @@ console.log('=== stashFirst：pull 失败 → error:pull-failed，改动安然�
   check('工作区是收干净了的样子：mine.txt 回到已提交版本（改动被 stash 收走）',
     (await sh('cat ' + R + '/mine.txt', R)).out.trim() === 'mine')
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp89-pullfail', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   check('命令页两笔：暂存改动(拉取前)成功、拉取失败；没有「恢复暂存(拉取后)」'
     + '（实际 ' + panel.map((c) => c.description + '/' + String(c.exitCode)).join(' | ') + '）',
     panel.length === 2
@@ -255,7 +257,7 @@ console.log('=== stashFirst：pop 撞冲突 → popConflict:true，stdout/stderr
   check('git 把 stash 条目留住了（丢不掉）：git stash list 恰好一条',
     (await stashCount(R)) === 1)
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp89-popconflict', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   check('命令页三笔都在，「恢复暂存(拉取后)」那笔退出码非 0'
     + '（实际 ' + panel.map((c) => c.description + '/' + String(c.exitCode)).join(' | ') + '）',
     panel.length === 3 && panel.some((c) => c.description === '恢复暂存(拉取后)' && c.exitCode !== 0))
@@ -322,7 +324,7 @@ console.log('=== resetToRemote：本地领先 + 脏改动 → fetch+reset 与远
   check('spy 顺序：fetch --all 在前，reset --hard origin/main 在后，各一次',
     atFetch >= 0 && atReset > atFetch && findGit(seen, /git 'reset' '--hard'/).length === 1)
   const log = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp89-reset', limit: 200 })
-  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel') : []
+  const panel = log.ok === true && Array.isArray(log.commands) ? log.commands.filter((c) => c.source === 'panel' && c.kind === 'change') : []
   /* 命令页按时间倒序（cmdrecMerge 最新在前）：重置在取回之后，索引反而更小。 */
   const atFetched = panel.findIndex((c) => c.description === '覆盖前取回')
   const atReseted = panel.findIndex((c) => c.description === '重置到远端')

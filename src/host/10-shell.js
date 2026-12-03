@@ -182,12 +182,31 @@ async function identityMissing(args) {
 const PANEL_NO_IDENT = 'I:none'
 
 /* The three wrappers differ only in what they put in front of the command: the
-   package prefix is the whole of the difference, so it is the only argument. */
+   package prefix is the whole of the difference, so it is the only argument.
+
+   This is also the one place every git command passes through — git(), gitC()
+   and gitNet() all end here — so it is where the 「命令」页 learns about the
+   read commands (`git log`, `git status`, `git for-each-ref`, …). The record is
+   opened before the command runs (so the page shows it running) and closed
+   after it settles. No extra shell is started for the record itself: it only
+   enters an in-memory queue (77-cmdrec.js). A call already inside a cmdrec
+   scope (a change command whose caller is recording it with its own Chinese
+   desc) is left alone — the outer record is the single row for it. */
 async function shellGit(prefix, args, argv, exec, options) {
-  const result = await invoke(gitGuard() + prefix + gitCmd() + ' ' + argv.map(shq).join(' '), args, exec, options)
+  const record = cmdrecRecordRead(args, argv, exec, options)
+  let result
+  try {
+    result = await invoke(gitGuard() + prefix + gitCmd() + ' ' + argv.map(shq).join(' '), args, exec, options)
+  } catch (error) {
+    /* A rejected transport still ends the row: leaving a perpetual「运行中」line
+       would say the command is going to finish when it never will. */
+    if (record !== null) cmdrecFinish(record, null)
+    throw error
+  }
   result.command = gitExe + ' ' + argv.join(' ')
   result.ok = result.exitCode === 0
   result.noGit = result.exitCode === 127 && result.stderr.indexOf(GIT_MISSING_MARK) >= 0
+  if (record !== null) cmdrecFinish(record, result.exitCode)
   return result
 }
 

@@ -319,7 +319,14 @@ async function quickRun(input, desc) {
   /* 快捷命令不走 panelMutate（它执行的是读者写的整条命令行，不限于 git），但同样是
      面板发起的变更 —— 记进「命令」页（77-cmdrec.js），展示串就是读者写的那条。 */
   const record = cmdrecBegin(input, desc, command, requested)
-  const run = await invoke(command + '\n', argsAt(input, requested), null, QUICK_TIMEOUT)
+  let run
+  try {
+    run = await invoke(command + '\n', argsAt(input, requested), null, QUICK_TIMEOUT)
+  } catch (error) {
+    /* 作用域必须关：快捷命令抛错后，读记录还得照记（77-cmdrec.js 的 cmdrecScopeDepth）。 */
+    cmdrecFinish(record, null)
+    throw error
+  }
   cmdrecFinish(record, run.exitCode)
   invalidateRepo(requested)
   const out = quickClip(run.stdout)
@@ -576,7 +583,7 @@ async function branchRenameRun(input) {
  * · git/edit-check —— 对每个 hash 答四个问题：reachable（在不在当前分支历史上）、
  *   pushed（进没进远端分支，改写它就意味着强推）、isHead（是不是当前 HEAD）、
  *   isRoot（是不是根提交）。答复外带 head（此刻 HEAD 的完整 hash）—— 客户端开
- *   「编辑提交消息」框时拿它当 expect。纯只读，不进「命令」页。
+ *   「编辑提交消息」框时拿它当 expect。纯只读；读记录由中央层统一记（kind:'read'）。
  * · git/commit-messages —— 逐条读整条原始消息（%B）。上限 20 条：确认框里「列出
  *   选区提交」与消息预填都吃它，超出就明说拒绝，别让一条 RPC 悄悄读半份。
  * · git/reword —— 改写一条提交的消息。安全链的顺序照 squashRun 的思路：任何一步

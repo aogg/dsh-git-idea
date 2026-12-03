@@ -92,9 +92,19 @@
       return merged
     }
 
+    /* 一行是「变更」还是「读取」：宿主记录里带 kind（'read' / 'change'），旧记录
+       没有这个字段按变更算（77-cmdrec.js 的向后兼容口径）。页面只认这两个值，
+       别的值一律当变更 —— 画「未知」只会让旧行看起来像坏了。 */
+    function cmdlogKindOf(one) {
+      return one != null && one.kind === 'read' ? 'read' : 'change'
+    }
+
     function CommandLogPane(props) {
       const log = props.log
       const [filter, setFilter] = React.useState('')
+      /* 类型筛选（全部 / 变更 / 读取）：只筛手里这份列表，不发请求 —— 与文本过滤
+         同一条规矩（手里这份是快照）。默认「全部」，保留旧页面的行为。 */
+      const [kindFilter, setKindFilter] = React.useState('all')
       /* 展开状态按**行身份 key** 记（上面的 cmdlogRowKey），不按下标：列表是增量
          合并来的，同一行在重读、推送前后是同一把 key —— 新行插到最前、旧行被新答复
          换新，展开着的还是原来那一行。按整份列表下标记的年代里，一行 prepend 会把
@@ -143,12 +153,23 @@
       }
 
       /* 过滤只筛手里这份列表（命令与描述两处都找），不发请求：手里这份是快照，
-         不是能再问一遍的实时状态。 */
+         不是能再问一遍的实时状态。类型筛选与文本过滤是两把并列的筛子，都落在内存
+         列表上；先数清两种类型各有多少条，空态文案才分得清「这个工作区没有变更
+         命令」和「没有读命令」（而不是把它们混成一句「没有匹配的命令」）。 */
       const needle = filter.trim().toLowerCase()
+      let changeCount = 0
+      let readCount = 0
+      for (let i = 0; i < commands.length; i += 1) {
+        if (cmdlogKindOf(commands[i]) === 'read') readCount += 1
+        else changeCount += 1
+      }
+      const kindRows = kindFilter === 'read' ? readCount : (kindFilter === 'change' ? changeCount : commands.length)
       const rows = []
       let shownCount = 0
       for (let i = 0; i < commands.length; i += 1) {
         const one = commands[i]
+        const kind = cmdlogKindOf(one)
+        if (kindFilter !== 'all' && kind !== kindFilter) continue
         const command = text(one.command)
         if (needle.length > 0
           && command.toLowerCase().indexOf(needle) < 0
@@ -181,6 +202,12 @@
           },
         },
           h('span', { key: 't', className: 'dsh-git-cmdtime', title: cmdClockFull(one.time) }, cmdClock(one.time)),
+          /* 类型徽标：这一行是「改仓库」还是「只读」。旧记录没有 kind，按变更画
+             （与宿主的向后兼容口径一致）。 */
+          h('span', {
+            key: 'k', className: 'dsh-git-cmdkind dsh-git-cmdkind-' + kind,
+            title: kind === 'read' ? '读取：只读的 git 命令' : '变更：改动仓库的 git 命令',
+          }, kind === 'read' ? '读取' : '变更'),
           h('span', {
             key: 'u', className: 'dsh-git-cmddur',
             title: running === true ? '执行中，结束后显示耗时'
@@ -222,6 +249,7 @@
       const head = rows.length > 0
         ? h('div', { key: 'head', className: 'dsh-git-cmdhead' },
           h('span', { key: 't', className: 'dsh-git-cmdtime' }, '时间'),
+          h('span', { key: 'k', className: 'dsh-git-cmdkindhead' }, '类型'),
           h('span', { key: 'u', className: 'dsh-git-cmddur' }, '耗时'),
           h('span', { key: 'x', className: 'dsh-git-cmdheadcmd' }, '命令'),
           h('span', { key: 'd', className: 'dsh-git-cmdheaddesc' }, '描述'),
@@ -233,6 +261,15 @@
           key: 'r', type: 'button', className: 'dsh-git-btn', disabled: loading,
           title: '重新读一遍这个工作区的命令记录（不起 git 进程、不碰仓库）', onClick: props.onReload,
         }, '重新读取'),
+        h('select', {
+          key: 'k', className: 'dsh-git-cmdkindsel',
+          title: '按记录类型筛选：变更 = 改仓库的命令，读取 = 只读的 git 命令（不发请求）',
+          value: kindFilter,
+          onChange: function (event) { setKindFilter(event.target.value) },
+        },
+          h('option', { key: 'all', value: 'all' }, '全部类型'),
+          h('option', { key: 'change', value: 'change' }, '变更'),
+          h('option', { key: 'read', value: 'read' }, '读取')),
         h('input', {
           key: 'f', className: 'dsh-git-cmdfilter',
           placeholder: '过滤命令…',
@@ -242,9 +279,11 @@
         }),
         loading ? null : h('span', {
           key: 'n', className: 'dsh-git-dim',
-          title: needle.length > 0 ? '当前过滤词命中的条数 / 列表总数' : '列表里的命令条数',
-        }, needle.length > 0
-          ? '匹配 ' + String(shownCount) + ' / ' + String(commands.length) + ' 条'
+          title: needle.length > 0 || kindFilter !== 'all'
+            ? '当前筛选命中的条数 / 列表总数'
+            : '列表里的命令条数（变更 ' + String(changeCount) + ' · 读取 ' + String(readCount) + '）',
+        }, needle.length > 0 || kindFilter !== 'all'
+          ? '匹配 ' + String(shownCount) + ' / ' + String(kindRows) + ' 条'
           : String(commands.length) + ' 条'),
         /* 后台刷新中：列表照常画，条数旁只说一句轻的 —— 读者不该为一遍重扫付出
            一页「正在读取」的空白帧，但屏上有读在飞这件事得看得见。 */
@@ -280,11 +319,25 @@
       const errorRow = log != null && log.error != null && hasList === true
         ? h('div', { key: 'err', className: 'dsh-git-pane dsh-git-error', style: { whiteSpace: 'pre-wrap' } }, log.error)
         : null
+      /* 空态要分得清三件事：一条命令都没跑过 / 这个工作区没有这一类命令（类型筛选
+         选中了变更或读取，而那一类一条都没有）/ 有这一类但被文本过滤词筛掉了。
+         第一次进这一页的人据此知道「面板没跑过」和「这类还没跑过」不是一回事。 */
+      const emptyText = function () {
+        if (commands.length === 0) {
+          if (kindFilter === 'read') return '面板还没有执行过读取类 git 命令'
+          if (kindFilter === 'change') return '面板还没有执行过变更类 git 命令'
+          return '面板还没有执行过 git 命令'
+        }
+        if (kindFilter !== 'all' && kindRows === 0) {
+          return kindFilter === 'read'
+            ? '这个工作区还没有读取类 git 命令（变更 ' + String(changeCount) + ' 条）'
+            : '这个工作区还没有变更类 git 命令（读取 ' + String(readCount) + ' 条）'
+        }
+        return '没有匹配的命令'
+      }
       return h('div', { className: 'dsh-git-cmd' }, bar, errorRow,
         h('div', { key: 'list', className: 'dsh-git-cmdlist' },
-          commands.length === 0
-            ? h('div', { key: 'empty', className: 'dsh-git-pane dsh-git-dim' }, '面板还没有执行过 git 命令')
-            : rows.length === 0
-              ? h('div', { key: 'none', className: 'dsh-git-pane dsh-git-dim' }, '没有匹配的命令')
-              : [head].concat(rows)))
+          rows.length === 0
+            ? h('div', { key: 'empty', className: 'dsh-git-pane dsh-git-dim' }, emptyText())
+            : [head].concat(rows)))
     }

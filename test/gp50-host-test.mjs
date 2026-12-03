@@ -240,8 +240,8 @@ console.log('=== 命令页出口：只取面板记录（limit / 截断 / 按会�
   await a.H('git/stage')({ repo: R, sessionCwd: R, sessionId: 'gp50-log', paths: ['a.txt'] })
   await a.H('git/stage')({ repo: R, sessionCwd: R, sessionId: 'gp50-log', paths: ['both.txt'] })
   const full = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp50-log', limit: 200 })
-  check('答复形状只剩面板那一份：没有 warning / workspace 字段，两条记录都在',
-    full.ok === true && full.warning === undefined && full.workspace === undefined
+  check('答复形状只剩面板那一份：没有 warning、workspace 是这条通道自己的归位键，两条记录都在',
+    full.ok === true && full.warning === undefined && full.workspace === R
     && full.commands.length === 2 && full.truncated === false
     && full.commands.every((c) => c.source === 'panel' && typeof c.id === 'string'))
   const tiny = await a.H('git/command-log')({ repo: R, sessionCwd: R, sessionId: 'gp50-log', limit: 1 })
