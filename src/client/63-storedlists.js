@@ -127,6 +127,10 @@
           /* hidden（v0.4.0 的隐藏账）：旧盘账没有这一格时缺省空 —— 首帧垫底按
              「没有隐藏任何仓库」画，扫描答复一到整套盖掉，与 links 缺省同一条规矩。 */
           hidden: Array.isArray(data.hidden) ? data.hidden.map(text) : [],
+          /* excluded（v0.5.0 的排除目录账）：旧盘账没有这一格时缺省空 —— 首帧垫底
+             按「没有排除任何目录」画，扫描答复一到整套盖掉，与 hidden 缺省同一条
+             规矩。 */
+          excluded: Array.isArray(data.excluded) ? data.excluded.map(text) : [],
           note: typeof data.note === 'string' ? data.note : '',
         },
         at: typeof value.at === 'number' && isFinite(value.at) ? value.at : 0,
@@ -156,8 +160,8 @@
        目录变了分组就得重画，「内容一致就不落盘」的省略对它们同样成立。 */
     function storedRepoListFieldsSame(a, b) {
       return sameStoredJSON(
-        { repos: a.repos, manual: a.manual, missing: a.missing, links: a.links, dirs: a.dirs, dirRepos: a.dirRepos, hidden: a.hidden, note: a.note },
-        { repos: b.repos, manual: b.manual, missing: b.missing, links: b.links, dirs: b.dirs, dirRepos: b.dirRepos, hidden: b.hidden, note: b.note })
+        { repos: a.repos, manual: a.manual, missing: a.missing, links: a.links, dirs: a.dirs, dirRepos: a.dirRepos, hidden: a.hidden, excluded: a.excluded, note: a.note },
+        { repos: b.repos, manual: b.manual, missing: b.missing, links: b.links, dirs: b.dirs, dirRepos: b.dirRepos, hidden: b.hidden, excluded: b.excluded, note: b.note })
     }
 
     /* 面板挂载时把三层的账一次读进来（80-panel.js 的挂载 effect，loadAppliedRepos

@@ -163,24 +163,77 @@
 
        面板在 panelNode 的 document 上收捕获阶段的 pointerdown 与 Escape。boxes 是视为
        「里面」的节点盒（菜单自己 + 触发按钮）：按钮必须算里面，否则点它会先被这里关掉、
-       随后的 click 又把它打开，菜单就永远关不上了。effect 只随 open 重挂，所以 onClose
-       里只允许调用稳定的 setState。 */
-    function useOutsideDismiss(open, onClose, boxes) {
+       随后的 click 又把它打开，菜单就永远关不上了。effect 只随 open / consume 重挂，
+       所以 onClose 里只允许调用稳定的 setState。
+
+       options.consume（目前只给仓库树右键菜单开）：点在外面而关掉的那一下点击，整段
+       手势都吃掉 —— pointerdown 就地 stopPropagation，同一手势随后的 mouseup / click
+       也在 document 捕获阶段拦下。为什么必须有：pointerdown 一关，菜单当场卸载，那一下
+       click 的落点就变成菜单底下那一行仓库；仓库行单击 = 切生效仓库 + 整树重读
+       （applyRepo + loadWork + readChanges），慢盘上 8~10 秒，观感正是「菜单没了、
+       面板卡住」。其它共用方（面板开合、分支卡、重命名框）**不吃**：它们要的就是
+       点哪算哪，吃掉点击会让点外面的那一下变得没反应。
+
+       关掉的回调经一只盒子取最新的一份（live.onClose）：effect 只在 open 变化时重挂，
+       直接闭包住 onClose 会一直用第一次挂载时那一份，读到过期的 state。 */
+    function useOutsideDismiss(open, onClose, boxes, options) {
+      const consume = options != null && options.consume === true
+      /* hooks 里的可写盒子，与各组件里的 [box] 同一套做法（迷你 React 没有 useRef）。 */
+      const [live] = React.useState(function () { return { onClose: onClose, boxes: boxes } })
+      live.onClose = onClose
+      live.boxes = boxes
       React.useEffect(function () {
         if (open !== true) return undefined
         const doc = panelNode != null ? panelNode.ownerDocument : null
         if (doc == null || typeof doc.addEventListener !== 'function') return undefined
         const inside = function (target) {
+          const boxesNow = live.boxes
           if (target == null || typeof target.nodeType !== 'number') return false
-          for (let i = 0; i < boxes.length; i += 1) {
-            const node = boxes[i] != null ? boxes[i].node : null
+          for (let i = 0; i < boxesNow.length; i += 1) {
+            const node = boxesNow[i] != null ? boxesNow[i].node : null
             if (node != null && typeof node.contains === 'function' && node.contains(target)) return true
           }
           return false
         }
-        const onDown = function (event) { if (inside(event.target) !== true) onClose() }
+        const close = function () { live.onClose() }
+        /* 这一下手势的尾巴：同一手势还会派发 mouseup / click，而那时菜单已经卸掉。
+           只吃这一段的 mouseup 与 click（click 一到、或下一段 pointerdown、或 1s 过了
+           就自摘），且**不**挂在 effect 的清理里 —— 关闭会立刻把 open 拨成 false、
+           effect 随即清理，把拦截器一起摘掉的正是最需要它的那一刻。 */
+        const eatTail = function () {
+          let timer = null
+          const stop = function (event) {
+            if (event == null) { unbind(); return }
+            /* 又按下去了 = 上一段手势已经结束（它的 click 不会再来）：自摘，别吃下一段。 */
+            if (event.type === 'pointerdown') { unbind(); return }
+            if (typeof event.stopPropagation === 'function') event.stopPropagation()
+            if (event.type === 'click' && typeof event.preventDefault === 'function') event.preventDefault()
+            if (event.type === 'click') unbind()
+          }
+          function unbind() {
+            doc.removeEventListener('mouseup', stop, true)
+            doc.removeEventListener('click', stop, true)
+            doc.removeEventListener('pointerdown', stop, true)
+            if (timer !== null && typeof clearTimeout === 'function') { clearTimeout(timer); timer = null }
+          }
+          doc.addEventListener('mouseup', stop, true)
+          doc.addEventListener('click', stop, true)
+          doc.addEventListener('pointerdown', stop, true)
+          if (typeof setTimeout === 'function') timer = setTimeout(unbind, 1000)
+        }
+        const onDown = function (event) {
+          if (inside(event.target) === true) return
+          /* 只吃主键（左键）：右键那一下没有 click 可言，吃掉它反而可能压掉随后的
+             contextmenu —— 右键另一行的正常路径是「旧菜单关掉、新菜单开出来」。 */
+          if (consume === true && (event.button === undefined || event.button === 0)) {
+            if (typeof event.stopPropagation === 'function') event.stopPropagation()
+            eatTail()
+          }
+          close()
+        }
         const onKey = function (event) {
-          if (event.key === 'Escape') onClose()
+          /* Esc 只关，不吃：它不是一次点击，没有穿透可言。 */
+          if (event.key === 'Escape') close()
         }
         doc.addEventListener('pointerdown', onDown, true)
         doc.addEventListener('keydown', onKey, true)
@@ -188,7 +241,7 @@
           doc.removeEventListener('pointerdown', onDown, true)
           doc.removeEventListener('keydown', onKey, true)
         }
-      }, [open])
+      }, [open, consume])
     }
 
     /* ── ⚡ 菜单：快捷命令列表 + 新建/管理 ── */

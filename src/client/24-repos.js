@@ -25,7 +25,7 @@
     const useRepoList = repoListSignal.use
 
     function repoListEmpty() {
-      return { repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [], phase: 'idle', note: '' }
+      return { repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [], excluded: [], phase: 'idle', note: '' }
     }
 
     /* 「目录 → 子孙仓库」的清洗：答复/盘账里谁都能塞东西，只收「对象 → 字符串
@@ -88,6 +88,11 @@
              那枚「隐藏 M」与它的右键菜单「显示隐藏的仓库」。Host 旧版没有这一格时
              缺省空数组 —— 那一版本来也就没有隐藏功能，一切照旧。 */
           hidden: Array.isArray(data.hidden) ? data.hidden.map(text) : [],
+          /* excluded：这个工作区被排除的目录（v0.5.0，Host 的 excludedDirsOf）。
+             与 hidden 不同，它**不过滤任何清单** —— 排除是在扫描里生效的（扫不到的
+             仓库自然不在上面几份里），客户端拿它只画标题行右键的「已排除的目录（N）›」
+             与逐条取消排除。Host 旧版没有这一格时缺省空数组，一切照旧。 */
+          excluded: Array.isArray(data.excluded) ? data.excluded.map(text) : [],
           phase: 'ready',
           note: data.truncated === true ? '仓库太多，只显示前 ' + String(Array.isArray(data.repos) ? data.repos.length : 0) + ' 个' : '',
         }
@@ -113,6 +118,7 @@
             dirs: fresh.dirs,
             dirRepos: fresh.dirRepos,
             hidden: fresh.hidden,
+            excluded: fresh.excluded,
             note: fresh.note,
           })
           changed = true
@@ -190,6 +196,12 @@
       const code = reply != null ? text(reply.error) : ''
       if (code === 'missing') return '这个目录不存在：' + path
       if (code === 'not-a-repository') return '这个目录不是 git 仓库（里面没有 .git），没法加进列表'
+      /* v0.5.0 的排除目录两个码：不是目录（是个文件）、等于工作区根（排除它等于什么都
+         扫不出来）、探不动（远端通道 / 权限）。Host 的答复里 stderr 已经是完整的中文
+         句子，能拿到就直接用它 —— 那是离现场最近的一句话。 */
+      if (code === 'not-a-directory') return text(reply.stderr).length > 0 ? text(reply.stderr) : '这是一个文件，不是目录 —— 只能排除目录'
+      if (code === 'workspace-root') return text(reply.stderr).length > 0 ? text(reply.stderr) : '这是会话工作区本身，不能把它排除掉'
+      if (code === 'probe-failed') return text(reply.stderr).length > 0 ? text(reply.stderr) : '看不了这个路径 —— 没有写进配置'
       if (code === 'absolute path required') return '要填绝对路径（以 / 开头）'
       if (code === 'no-path') return '这个会话的工作区还没确定，先在面板的仓库说明页里填一个目录'
       if (reply != null && reply.sandboxDenied === true) {
@@ -229,6 +241,11 @@
         const code = text(reply.error)
         if (code === 'absolute path required') {
           return '这条路径不是绝对路径（要以 / 开头）：' + (at.length > 0 ? at : '（空）') + ' —— 没有做任何改动'
+        }
+        /* v0.5.0 的排除目录两个码（Host 的 stderr 就是完整中文句子时优先用它 ——
+           离现场最近的一句话）。 */
+        if (code === 'not-a-directory' || code === 'workspace-root' || code === 'probe-failed') {
+          return text(reply.stderr).length > 0 ? text(reply.stderr) : '这一步没成 —— 没有做任何改动'
         }
         if (code === 'no-path') {
           return '这个会话的工作区还没确定，先在面板的仓库说明页里填一个目录'
@@ -411,6 +428,19 @@
       return found === undefined ? repoBaseName(path) : found
     }
 
+    /* 长路径的中间省略：/a/very/…/deep/dir（保留头尾，砍中间）。菜单与子菜单的宽度
+       有上限（.dsh-git-menu / -fly 的 min/max-width），一条深层路径整条塞进去会把
+       整张菜单撑到屏幕外；而首尾正是读者辨认「这是哪一棵子树」的部分。悬停的 title
+       里永远给完整路径 —— 这句只是让人认出来，不是让人复制。 */
+    function repoPathMidEllipsis(path, max) {
+      const full = text(path)
+      const cap = typeof max === 'number' && max > 8 ? max : 44
+      if (full.length <= cap) return full
+      const head = Math.ceil((cap - 1) / 2)
+      const tail = cap - 1 - head
+      return full.slice(0, head) + '…' + full.slice(full.length - tail)
+    }
+
     /* 切换器要画的那几行（也是「全部」的语义边界）：扫描结果 + 生效仓库兜底。生效
        仓库要种进去，因为扫描还没回来（或失败）时列表也得有它 —— 它是唯一确定存在
        的仓库，「切回主仓库」恰恰是最常用的那一格。 */
@@ -504,6 +534,14 @@
          onRepoOpenChanges(path)切变更页提交（不碰 git 索引）
          onRepoFetch(path) / onRepoPull(path) / onRepoPush(path)  网络三件
          onRepoCopyPath(path)   写剪贴板
+         onRepoExclude(path)    添加排除目录（v0.5.0：排除该目录及其任意级子孙）
+         onRepoUnexclude(path)  取消排除一条
+
+       v0.5.0 的标题行两项（「添加仓库…」「添加排除目录…」）各自只认自己的回调：
+       没给就不画那一项（配置页那两处调用方没给，一个手势都不多）。添加仓库复用
+       既有的 onAdd（同一条 git/repos-save 的 add，同一套持久化，只是路径换成弹窗
+       挑的）。
+
        `onRepoDelete` 没给时第 10 项（真实删除文件夹…）不画，其余照画 —— 与 PRD
        2.1 最后那一条对应。所有动作返回值统一成 {ok, text}（或 Promise 的它），
        本组件只负责把它摆进块内 note，不做第二次折话；失败（Promise rejected）用
@@ -540,8 +578,11 @@
          canMenu = 调用方给了 onRepoHide 才有这一段（行右键菜单、折叠标题行右键菜单、
          分支切换器浮层、块内 note，给没给决定整个 v0.4.0 UI 出不出现）；
          menu：菜单的开合（null = 关着；{kind:'row'|'head', path, x, y}），浮层是
-           80-panel.js 的 ContextMenu —— 光标锚定、点外/Esc/滚动/resize 关闭全都白拿，
-           不另造第二套；
+           80-panel.js 的 ContextMenu —— 光标锚定、点外/Esc 关闭白拿，不另造第二套；
+           两个开关都拨开了（closeOnScroll:false / consumeClick:true，见 menuNode 那段
+           与 80-panel.js 的 ContextMenu 说明）：这一栏的任何滚动都不许把菜单关掉，
+           点外面关掉的那一下也不许穿透到底下那一行仓库（仓库行单击 = 切生效仓库 +
+           整树重读，慢盘上 8~10 秒）；
          arm：两段式武装的键（只有 'delete:<完整路径>' 一种，带完整路径 = 两个仓库
            互相不命中；开新菜单、切生效仓库、菜单关掉都作废上一次的武装，与 80-panel.js
            的 ctxArm 同一条先例）；
@@ -572,6 +613,11 @@
       const [picker, setPicker] = React.useState(null)
       const [pickerBox] = React.useState(function () { return { node: null } })
       useOutsideDismiss(picker !== null, function () { setPicker(null) }, [pickerBox])
+      /* 「选择目录」弹窗（v0.5.0，24b-dirpicker.js 的 DirPicker）：null = 关着，
+         否则 {mode:'add'|'exclude', x, y}。开合跟着「这一次是加仓库还是要排除」走，
+         两条路共用一个弹窗、只是确认之后发的动作不同（同一个挑选器，两个用途）。
+         x/y 是点菜单项那一下的光标坐标 —— 弹窗贴它弹，与右键菜单同一套换算。 */
+      const [dirPick, setDirPick] = React.useState(null)
 
       /* 仓库一换，上了膛的菜单项与开着的菜单、分支浮层一并放下 —— 与 80-panel.js
          applyRepo 清 ctxMenu 同一条规矩（武装是「对着那一行」的，换行之后不该还
@@ -582,13 +628,14 @@
          恰恰是读者下一步的依据。note 只在下一次动作开始时（runRepoAction）与读者
          点一下它时消失。 */
       React.useEffect(function () {
-        setArm(''); setMenu(null); setPicker(null)
+        setArm(''); setMenu(null); setPicker(null); setDirPick(null)
       }, [effective])
       React.useEffect(function () {
-        setMenu(null); setPicker(null)
+        setMenu(null); setPicker(null); setDirPick(null)
       }, [
         list.repos.join('\u0000'),
         (Array.isArray(list.hidden) ? list.hidden : []).join('\u0000'),
+        (Array.isArray(list.excluded) ? list.excluded : []).join('\u0000'),
       ])
 
       /* 菜单的坐标：ContextMenu 落 position:fixed 的视口坐标，但面板根节点在宽度
@@ -616,22 +663,78 @@
         })
       }
 
+      /* 打开「选择目录」弹窗（标题行菜单那两项）。关菜单、清武装，再记下用途与
+         光标坐标 —— 弹窗自己不知道这次是加仓库还是要排除，确认之后由 pickDir 分派。 */
+      const openDirPicker = function (mode, event) {
+        setMenu(null)
+        setArm('')
+        setDirPick({
+          mode: mode,
+          x: event != null && typeof event.clientX === 'number' ? event.clientX : 0,
+          y: event != null && typeof event.clientY === 'number' ? event.clientY : 0,
+        })
+      }
+
+      /* 弹窗确认：先关弹窗，再按用途发动作。两条都走 runRepoAction（块内 note 报账、
+         失败不上面板顶部横幅），失败话术用 repoSaveProblem（它认得存盘那几条码）。 */
+      const pickDir = function (path) {
+        const mode = dirPick === null ? '' : dirPick.mode
+        setDirPick(null)
+        if (path == null || text(path).length === 0) return
+        const at = text(path)
+        if (mode === 'add') {
+          if (typeof props.onAdd !== 'function') return
+          runRepoAction(function () {
+            /* props.onAdd 就是 saveManualRepo(sessionId, {add:path})（面板两处调用方
+               都这么给）—— 答复里带着整份新清单，adoptReposReply 已经把它换成新的。 */
+            return props.onAdd(at).then(function () {
+              return {
+                ok: true,
+                text: '已添加仓库：' + at
+                  + '\n它已经在清单里了（目录自己不是仓库时会作为「含仓库目录」登记，扫它下面的子孙仓库）',
+              }
+            })
+          }, at, repoSaveProblem)
+          return
+        }
+        if (mode === 'exclude') {
+          if (typeof props.onRepoExclude !== 'function') return
+          runRepoAction(function () {
+            return props.onRepoExclude(at).then(function () {
+              return {
+                ok: true,
+                text: '已排除目录：' + at
+                  + '\n它和它下面任意层级的子孙都不再被扫描（大目录树上这也省掉了扫描的时间）；'
+                  + '要撤销就在「已排除的目录」里点它',
+              }
+            })
+          }, at, repoSaveProblem)
+        }
+      }
+
       /* 一个动作的统一执行口：关菜单、清武装、上 busy，成功与失败都折成 note。
          调用方只给一条 work 函数（返回 Promise<{ok,text}>）；reject（运输层失败、
-         rpc 把 ok:false 抛上来）用 repoActionProblem 折话。返回值不是 Promise
-         （有的调用方只是切页、不同步返回）时直接收工，不假装有一个答案。 */
-      const runRepoAction = function (work, path) {
+         rpc 把 ok:false 抛上来）折成人话。返回值不是 Promise（有的调用方只是切页、
+         不同步返回）时直接收工，不假装有一个答案。
+
+         fold：失败时折成哪句话。缺省是 repoActionProblem（动作类：隐藏 / 删除 /
+         推送…）；登记类动作（添加仓库、排除目录）传 repoSaveProblem —— 它认得
+         Host 那几条存盘的码，话术也更贴「存不下来」这个语境。 */
+      const runRepoAction = function (work, path, fold) {
         if (busy === true || canMenu !== true) return
         setMenu(null)
         setArm('')
         showNote(null)
         setBusy(true)
+        const said = function (failure) {
+          return (typeof fold === 'function' ? fold : repoActionProblem)(failure, path)
+        }
         let promise = null
         try {
           promise = work()
         } catch (failure) {
           setBusy(false)
-          showNote({ ok: false, text: repoActionProblem(failure, path) })
+          showNote({ ok: false, text: said(failure) })
           return
         }
         if (promise == null || typeof promise.then !== 'function') { setBusy(false); return }
@@ -642,7 +745,7 @@
             : { ok: false, text: '这一步没有得到答复，也没有做任何改动' })
         }, function (failure) {
           setBusy(false)
-          showNote({ ok: false, text: repoActionProblem(failure, path) })
+          showNote({ ok: false, text: said(failure) })
         })
       }
 
@@ -904,6 +1007,30 @@
       const headMenuItems = function () {
         const hiddenList = Array.isArray(list.hidden) ? list.hidden : []
         const count = hiddenList.length
+        /* 排除账（v0.5.0）：Host 的 readWorkspaceRepos 答复里的 `excluded`。它只服务
+           两处 —— 这一项「已排除的目录（N）」与逐条取消排除；清单本身不受它影响
+           （排除在扫描里生效，扫不到的仓库根本不在这份清单里）。 */
+        const excludedList = Array.isArray(list.excluded) ? list.excluded : []
+        const excludedSubItems = function () {
+          const out = []
+          for (let i = 0; i < excludedList.length; i += 1) {
+            const one = excludedList[i]
+            out.push(h('button', {
+              key: 'ex:' + one, type: 'button', className: 'dsh-git-menu-item',
+              title: one + '\n取消这一条排除：下一次扫描会重新扫进这个目录（连同它下面任意层级的子孙）',
+              disabled: busy === true,
+              onClick: function (event) {
+                stopEvent(event)
+                runRepoAction(function () {
+                  return props.onRepoUnexclude(one).then(function () {
+                    return { ok: true, text: '已取消排除：' + one + '\n下一次扫描会重新扫进这个目录（以及它下面任意层级的子孙）' }
+                  })
+                }, one, repoSaveProblem)
+              },
+            }, repoPathMidEllipsis(one, 44)))
+          }
+          return out
+        }
         const subs = []
         for (let i = 0; i < count; i += 1) {
           const one = hiddenList[i]
@@ -956,9 +1083,51 @@
               showNote(null)
             },
           }, '重新扫描仓库'),
+          /* ── v0.5.0：在「重新扫描仓库」下面接上两项，都要先用弹窗挑一个本机目录
+             （24b-dirpicker.js 的 DirPicker；交互照 ssh 工作区插件的「选择本地目录」）。
+
+             · 添加仓库… —— 挑中的目录走 props.onAdd（与左栏「＋ 添加目录」输入框
+               同一条 git/repos-save 的 add，同一套持久化）：有 .git 就进仓库清单，
+               没有 .git 但存在就进「含仓库目录」，扫它的子孙。输入框还在，弹窗只是
+               把「路径要自己敲对」这件事变成「点」。没有 onAdd 的调用方不画。
+             · 添加排除目录… —— 挑中的目录进 excludedDirs，语义 = 排除它**及其任意级
+               子孙**（host 的 find 剪枝，见 61-repos.js 的 reposExcludePrune）。
+               没有 onRepoExclude 的调用方不画。 */
+          typeof props.onAdd === 'function'
+            ? h('button', {
+              key: 'pick-add', type: 'button', className: 'dsh-git-menu-item',
+              title: '打开「选择目录」弹窗挑一个目录，加进这个项目的仓库清单：\n'
+                + '有 .git 的算一个仓库；没有 .git 但存在的目录进「含仓库目录」，扫描它下面的子孙仓库\n'
+                + '（与左栏「＋ 添加目录」同一份持久清单，只是路径用点的）',
+              disabled: busy === true,
+              onClick: function (event) { stopEvent(event); openDirPicker('add', event) },
+            }, '添加仓库…')
+            : null,
+          typeof props.onRepoExclude === 'function'
+            ? h('button', {
+              key: 'pick-exclude', type: 'button', className: 'dsh-git-menu-item',
+              title: '打开「选择目录」弹窗挑一个目录，把它从扫描范围里排除：\n'
+                + '它以及它下面任意层级的子孙都不会再被扫到（大目录树上也不再往里走）\n'
+                + '手动登记过的仓库不受影响；排除项可以在这个菜单底下的「已排除的目录」里逐条撤销',
+              disabled: busy === true,
+              onClick: function (event) { stopEvent(event); openDirPicker('exclude', event) },
+            }, '添加排除目录…')
+            : null,
+          /* 已有的排除项：二级菜单逐条列，点哪条就取消哪条（没有排除项时整项不画 ——
+             一张永远空着的子菜单比少一项更糟）。 */
+          excludedList.length > 0
+            ? h(MenuSub, {
+              key: 'excluded',
+              label: '已排除的目录（' + String(excludedList.length) + '）',
+              title: '这个工作区排除在扫描之外的目录（共 ' + String(excludedList.length) + ' 条）：'
+                + '它们连同下面任意层级的子孙都不会被扫到。\n点哪一条就取消哪一条的排除，下一次扫描重新扫进去',
+              disabled: busy === true || typeof props.onRepoUnexclude !== 'function',
+            }, excludedSubItems())
+            : null,
           h('div', { key: 'sep-say', className: 'dsh-git-menu-sep' }),
           h('div', { key: 'say', className: 'dsh-git-menu-dim dsh-git-menu-pad' },
-            '隐藏 = 从仓库列表里收起（持久化在这个项目的插件配置里，换浏览器、换机器都还在）；恢复是账本动作，不做磁盘探测。'),
+            '隐藏 = 从仓库列表里收起（持久化在这个项目的插件配置里，换浏览器、换机器都还在）；'
+            + '排除 = 连扫描都不进那个目录（它和它的子孙都不会被扫到）。两项都是账本动作，不做磁盘探测。'),
         ]
       }
 
@@ -970,7 +1139,12 @@
          **可见**仓库数 —— 隐藏的不算，这是 PRD 定的口径）；悬停说清怎么恢复。 */
       const hiddenNow = Array.isArray(list.hidden) ? list.hidden : []
       const headTitle = (folded ? '展开仓库列表' : '收起仓库列表（' + (picking ? '本页正在编辑的仓库' : '当前生效仓库') + '仍显示在标题行）')
-        + (canMenu === true ? '\n右键这一行：显示隐藏的仓库 / 重新扫描仓库' : '')
+        + (canMenu === true
+          ? '\n右键这一行：显示隐藏的仓库 / 重新扫描仓库 / 添加仓库 / 添加排除目录'
+            + (Array.isArray(list.excluded) && list.excluded.length > 0
+              ? '（已排除 ' + String(list.excluded.length) + ' 个目录）'
+              : '')
+          : '')
       rows.push(h('div', {
         key: 'repo-head',
         className: 'dsh-git-repo-head',
@@ -998,9 +1172,22 @@
             : (list.note.length > 0 ? h('span', { key: 'n', className: 'dsh-git-repo-note', title: list.note }, '…') : null))))
 
       /* 菜单浮层与块内 note：先算出来，折叠态与展开态都要挂（收起来时也要能恢复
-         隐藏项、也要看得到刚才那一步的成败）。 */
+         隐藏项、也要看得到刚才那一步的成败）。
+
+         两个开关只在这一处拨（v0.6.1 的「右键菜单一移就没」）：
+         · closeOnScroll:false —— 别让滚动关掉它。ContextMenu 的滚动监听挂在 document
+           捕获阶段，页面上任何一处滚动（对话流输出、DSH 侧栏、这一栏自己的列表）都会
+           落到它身上，一律关掉就是「鼠标一移开那一行、或想把鼠标挪进菜单点字，菜单就
+           没了」。仓库树菜单是就地操作，读者要的是「打开后稳在那儿」；滚动后它留在
+           原处（光标锚的浮层只对那一刻的光标负责），要收起就点外面 / Esc / 点一项。
+         · consumeClick:true —— 点外面关掉时把这一下点击吃掉。否则 pointerdown 一关、
+           菜单卸载，这一下的 click 就落到底下那一行仓库上：切生效仓库 + 整树重读，
+           慢盘 8~10 秒，观感是「菜单没了、面板卡住」。
+         其它调用方（提交行 / 分支行 / 推送 / fetch / pull / rebase / 分支卡 / worktree）
+         都不传这两个开关，行为与从前逐字节相同。 */
       const menuNode = menu === null ? null : h(ContextMenu, {
         key: 'repo-menu', open: true, x: menuPos.left, y: menuPos.top,
+        closeOnScroll: false, consumeClick: true,
         onClose: function () { setMenu(null); setArm('') },
       }, menu.kind === 'row' ? rowMenuItems(menu.path) : headMenuItems())
       const pickerNode = picker === null ? null : h('div', {
@@ -1023,6 +1210,23 @@
         onDone: function () { setPicker(null) },
         onClose: function () { setPicker(null) },
       }))
+      /* 「选择目录」弹窗（v0.5.0）：与菜单、分支切换器同为浮层，折叠态与展开态都要
+         挂（标题行菜单在折叠态同样能开）。
+         默认路径 = 生效仓库 → 会话工作区（理由见 24b-dirpicker.js 顶上那一段：这一栏
+         管的是这个项目的仓库清单，打开就该落在项目里）。 */
+      const dirPickNode = dirPick === null ? null : h(DirPicker, {
+        key: 'repo-dirpick',
+        sessionId: sessionId,
+        start: effective.length > 0 ? effective : workspaceOf(sessionId),
+        purpose: dirPick.mode === 'add'
+          ? '添加仓库：挑一个目录加进这个项目的仓库清单'
+          : '添加排除目录：挑一个目录，它连同下面任意层级的子孙都不再被扫描',
+        busy: busy === true,
+        x: dirPick.x,
+        y: dirPick.y,
+        onPick: pickDir,
+        onClose: function () { setDirPick(null) },
+      })
       const noteNode = note === null ? null : h('div', {
         key: 'repo-note',
         className: 'dsh-git-repo-msg ' + (note.ok === true ? 'dsh-git-repo-msg-ok' : 'dsh-git-repo-msg-bad'),
@@ -1037,6 +1241,7 @@
         if (noteNode !== null) rows.push(noteNode)
         if (menuNode !== null) rows.push(menuNode)
         if (pickerNode !== null) rows.push(pickerNode)
+        if (dirPickNode !== null) rows.push(dirPickNode)
         return h('div', { className: 'dsh-git-repo-box' }, rows)
       }
 
@@ -1225,6 +1430,7 @@
       /* 两副浮层垫最后（fixed 定位，挂哪都不占版面）：菜单与分支切换器。 */
       if (menuNode !== null) rows.push(menuNode)
       if (pickerNode !== null) rows.push(pickerNode)
+      if (dirPickNode !== null) rows.push(dirPickNode)
       /* 整块收进一个容器（.dsh-git-repo-box，46-css.js）：仓库行和下面分支树的行
          原来是同一种平铺行，读者分不出「上面在切仓库、下面在看分支」。 */
       return h('div', { className: 'dsh-git-repo-box' }, rows)

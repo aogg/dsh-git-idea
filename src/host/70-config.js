@@ -64,6 +64,18 @@ function normalizeConfig(raw) {
        与 repos 同一条（这是这个项目有哪些仓库的事实，不是某台浏览器怎么看它）。
        归一化用同一个函数（normalizeRepoMap）：形状相同，该拦的东西也一样。 */
     hiddenRepos: {},
+    /* 排除目录，与 repos / repoDirs / hiddenRepos 平行、同一副骨架（61-repos.js 的
+       excludedDirsOf）：工作区 → 绝对路径数组。**语义 = 排除该目录及其任意级子孙**：
+       `git/repos` 的扫描在那两处 find 里把这个目录连同它下面**任意深度**的后代一起
+       剪掉（`-prune`），所以「vendor 里嵌的一堆仓库」「某个不想看的仓库集」不会出现
+       在清单里，扫描也不再往里走（大目录树上这也是省时间的那一半）。与 hiddenRepos
+       的区别：隐藏是「扫到了但列表里不显示」，排除是「根本不扫进去」—— 排除的目录
+       下面有几万个目录时，前者仍然要付那份 find 的钱。手动登记（repos）不受排除
+       影响：手动登记优先，登记过的仓库照常出现在清单里（它就在 find 的射程之外，
+       由另一条 `[ -e …/.git ]` 那一半单独回答）。
+       归一化与 repos 完全同一套（normalizeRepoMap）：形状相同 —— 工作区 → 绝对路径
+       数组 —— 该拦的东西也一样。 */
+    excludedDirs: {},
     /* 快捷命令（面板的 ⚡ 按钮，78-actions.js 两侧）。跟 repos 同一个理由：它描述的
        是「这个项目要一键跑什么」，跟着插件走而不是跟着某台浏览器。 */
     quickCommands: [],
@@ -163,6 +175,8 @@ function normalizeConfig(raw) {
   out.repoDirs = normalizeRepoMap(raw.repoDirs)
   /* hiddenRepos 与 repos 也是同一个函数（形状相同：工作区 → 绝对路径数组）。 */
   out.hiddenRepos = normalizeRepoMap(raw.hiddenRepos)
+  /* excludedDirs 与 repos 还是同一个函数（形状相同：工作区 → 绝对路径数组）。 */
+  out.excludedDirs = normalizeRepoMap(raw.excludedDirs)
   out.quickCommands = normalizeQuickCommands(raw.quickCommands)
   out.drafts = normalizeDrafts(raw.drafts)
   /* syncRemedy 与 drafts 同一个函数家族（键是仓库根的绝对路径、条数同一个上限），

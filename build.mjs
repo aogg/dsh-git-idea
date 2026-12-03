@@ -70,6 +70,10 @@ export const TARGETS = [
       'src/client/16-portal.js',
       'src/client/20-prefs.js',
       'src/client/24-repos.js',
+      /* 24b 紧跟 24：仓库树标题行右键那两个「…」项打开的就是它（DirPicker）。
+         片段共享一个函数作用域，函数声明本来就会提升，但排在这里读起来就是
+         「仓库清单 → 挑目录」的次序，改的人不用去猜谁先用谁。 */
+      'src/client/24b-dirpicker.js',
       'src/client/25-worktree.js',
       'src/client/26-wtreepane.js',
       'src/client/30-watch.js',

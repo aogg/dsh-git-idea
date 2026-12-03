@@ -304,7 +304,14 @@
 .dsh-git-graph{position:absolute;left:0;top:0;pointer-events:none}
 .dsh-git-btn{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);border-radius:4px;padding:2px 8px;cursor:pointer;font-size:11px;font-family:inherit;flex:none}
 .dsh-git-btn:disabled{opacity:.45;cursor:default}
-.dsh-git-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:#fff}
+/* 主按钮：底色与文字必须成对取，不能写死白字。--dsw-alias-brand-primary 在浅色
+   主题是近黑（#0f1115），在深色主题却是近白（#f9fafb），所以 color:#fff 在深色
+   主题下就是白字白底（「选择此目录」曾整块看不见）。DSH 自己的主按钮用的是
+   button-primary-fill 作底 + label-primary-foreground 作字，两者正好互为反色；
+   brand-primary 与 button-primary-fill 同值，于是文字取同一个配对 token。
+   兜底链同样是反色语义：label-primary-inverted（深色主题 #353638）→ bg-base（页面
+   底色，与品牌实心色互为明暗）→ #111，任何一级都不落回白字白底。 */
+.dsh-git-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground, var(--dsw-alias-label-primary-inverted, var(--dsw-alias-bg-base, #111)))}
 .dsh-git-clearable{position:relative;display:inline-flex;align-items:center;min-width:0;flex:1 1 auto}
 .dsh-git-clearable-set{flex:1 1 160px;max-width:260px}
 .dsh-git-clearable-area{flex:0 0 auto;align-items:flex-start}
@@ -1124,6 +1131,45 @@ textarea.dsh-git-input{resize:vertical}
 .dsh-git-fbox-head{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-git-fbox-err{font-size:11px;line-height:15px;color:var(--dsw-alias-state-error-primary);word-break:break-word}
 .dsh-git-fbox-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+/* ── 「选择目录」弹窗（24b-dirpicker.js 的 DirPicker）──
+   与 .dsh-git-fbox（重命名卡片）同一族：position:fixed 的光标锚浮层，尺寸固定一档
+   （380 宽、列表自己滚），因为它比一颗输入框大得多 —— 高度封顶 70vh，屏幕再矮也不会
+   把底部的确认按钮顶出视口（JS 那边还会按视口钳一次坐标，见 dirPickerPos）。
+   列表单独滚动：.dsh-git-side 那一层本来就是 overflow:auto，fixed 浮层不受它裁，
+   但一份几百个子目录的列表必须自己滚，否则弹窗会长成一列。 */
+.dsh-git-dirpick{position:fixed;z-index:70;width:380px;max-width:92vw;max-height:70vh;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);color:var(--dsw-alias-label-primary);font-size:12px}
+.dsh-git-dirpick-head{font-size:12px;font-weight:600;line-height:16px}
+.dsh-git-dirpick-purpose{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dirpick-bar{display:flex;align-items:center;gap:6px;min-width:0}
+.dsh-git-dirpick-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:4px;padding:2px 6px;box-sizing:border-box}
+/* 顶栏面包屑（.dsh-git-dirpick-crumbs）：横向滚动而不是换行 —— 路径深一层就多一段，
+   wrap 会把弹窗顶成两三行、把 380 宽里本就不多的列表高度挤掉；横向滚动始终只占
+   一行（与旧的那条整串路径同一档高度）。每段自己限宽、尾部省略（保留可辨认的头），
+   当前层加粗不可点 —— 颜色与「不可点」两件事一起说清「你在哪」。 */
+.dsh-git-dirpick-crumbs{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:1px;overflow-x:auto;overflow-y:hidden;white-space:nowrap;padding:2px 4px;border:1px solid var(--dsw-alias-border-l1);border-radius:4px;background:var(--dsw-alias-bg-base);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:16px;box-sizing:border-box}
+/* 这一格只有一行高（22px），默认横向滚动条会把路径文字挤扁 —— Chromium 下压成
+   一条 5px 的细线（+5px，仍不到一行）；其余浏览器走默认滚动条，同样不会多出
+   一整行。滚动量本身很小（路径也就多出几段）。 */
+.dsh-git-dirpick-crumbs::-webkit-scrollbar{height:5px}
+.dsh-git-dirpick-crumbs::-webkit-scrollbar-thumb{background:var(--dsw-alias-border-l1);border-radius:3px}
+.dsh-git-dirpick-crumbs::-webkit-scrollbar-track{background:transparent}
+.dsh-git-dirpick-crumb{flex:0 0 auto;min-width:0;max-width:112px;padding:0 2px;border:0;border-radius:3px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;box-sizing:border-box}
+.dsh-git-dirpick-crumb:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dsh-git-dirpick-crumb:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
+/* 加载中所有段都 disabled（防连点），但「当前层」的外观只由 -on 决定：否则加载那
+   几秒里整排都变成主色加粗，看不出自己在哪。 */
+.dsh-git-dirpick-crumb:disabled{opacity:.45;cursor:default}
+.dsh-git-dirpick-crumb-on,.dsh-git-dirpick-crumb-on:disabled{opacity:1;color:var(--dsw-alias-label-primary);font-weight:600;cursor:default}
+.dsh-git-dirpick-sep{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-secondary);opacity:.7}
+.dsh-git-dirpick-list{flex:1 1 auto;min-height:72px;max-height:280px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:2px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base)}
+.dsh-git-dirpick-entry{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;padding:3px 6px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer}
+.dsh-git-dirpick-entry:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-git-dirpick-entry:disabled{opacity:.45;cursor:default}
+.dsh-git-dirpick-entry-ico{display:inline-flex;flex:none;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dirpick-entry-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-git-dirpick-empty{padding:6px 8px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.dsh-git-dirpick-err{padding:6px 8px;font-size:11px;line-height:15px;color:var(--dsw-alias-state-error-primary);word-break:break-word}
+.dsh-git-dirpick-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
 
 /* Ctrl+点击挑进多选的提交行：左缘一道强调条 —— 选中行是整行底色，多选得在选中之外
     另有可区分的记号（两者可同时在一行上）。整行底色与 .dsh-git-crow-sel 同一个：

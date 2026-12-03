@@ -189,12 +189,24 @@
     /* ── 右键菜单（ContextMenu）：提交行 / 分支行 / 顶栏 ↑ 的推送菜单共用的一块浮层 ──
 
        与 ⚡ 下拉不同，它锚的是**光标**而不是触发按钮，所以没有「触发按钮也算
-       里面」这回事：点在菜单外（document 捕获阶段的 pointerdown）、Escape、滚动、
-       resize 都关。开合走 78-actions.js 的 useOutsideDismiss（它管前两样）；滚动与
-       resize 在这里补 —— 菜单自己内部的滚动不算滚走，长菜单才读得下去。 */
+       里面」这回事：点在菜单外（document 捕获阶段的 pointerdown）、Escape 都关。
+       开合走 78-actions.js 的 useOutsideDismiss。
+
+       两根开关，都只给仓库树那一副菜单拨（24-repos.js），其余调用方一个字节不变：
+
+       · closeOnScroll（缺省 true = 保持既有行为）：滚动 / resize 就关。挂的是
+         **document 捕获阶段**的 scroll —— 页面上任何一处滚动（对话流输出、DSH
+         侧栏、面板自己的 .dsh-git-side/.dsh-git-clist）都会落到这里。对提交行/分支行
+         那类菜单没问题（它们跟着自己的列表走），但对仓库树菜单就是灾：读者刚打开
+         菜单、鼠标一移开那一行、甚至只是对话流在输出，菜单就没了。仓库树菜单因此
+         传 false —— 打开后不再被任何滚动关掉，只有点外面 / Esc / 选中一项 才走。
+         代价是滚动后菜单留在原处（光标锚的浮层，本来就只对那一刻的光标负责）。
+       · consumeClick（缺省 false）：见 useOutsideDismiss 的 options.consume ——
+         点外面关掉时把这一下点击整段吃掉，不让它穿透到菜单底下那一行仓库。 */
     function ContextMenu(props) {
       const [box] = React.useState(function () { return { node: null } })
-      useOutsideDismiss(props.open, props.onClose, [box])
+      const closeOnScroll = props.closeOnScroll !== false
+      useOutsideDismiss(props.open, props.onClose, [box], { consume: props.consumeClick === true })
       React.useEffect(function () {
         if (props.open !== true) return undefined
         const doc = panelNode != null ? panelNode.ownerDocument : null
@@ -206,14 +218,14 @@
             && typeof target.nodeType === 'number' && self.contains(target) === true) return
           props.onClose()
         }
-        doc.addEventListener('scroll', gone, true)
         const view = doc.defaultView
+        if (closeOnScroll === true) doc.addEventListener('scroll', gone, true)
         if (view != null && typeof view.addEventListener === 'function') view.addEventListener('resize', gone)
         return function () {
           doc.removeEventListener('scroll', gone, true)
           if (view != null && typeof view.removeEventListener === 'function') view.removeEventListener('resize', gone)
         }
-      }, [props.open])
+      }, [props.open, closeOnScroll])
       if (props.open !== true) return null
       return h('div', {
         className: 'dsh-git-menu', ref: function (node) { box.node = node },
@@ -3539,6 +3551,13 @@
 
       const repoAdd = function (path) { return saveManualRepo(sessionId, { add: path }) }
       const repoRemove = function (path) { return saveManualRepo(sessionId, { remove: path }) }
+      /* 排除目录两件（v0.5.0，24-repos.js 标题行右键的「添加排除目录…」与
+         「已排除的目录 ›」）：与上面两条同一条 git/repos-save 入口、同一份持久清单
+         （excludedDirs），答复里带着合并后的整份清单（adoptReposReply 一次换新，
+         所以调用方不必自己再读一遍）。语义 = 排除该目录**及其任意级子孙**，剪枝在
+         host 的 find 里生效（61-repos.js 的 reposExcludePrune）。 */
+      const repoExclude = function (path) { return saveManualRepo(sessionId, { exclude: path }) }
+      const repoUnexclude = function (path) { return saveManualRepo(sessionId, { unexclude: path }) }
 
       /* ── worktree 块「快速创建」（25-worktree.js v1.3）的 RPC 回调 ──
 
@@ -4051,6 +4070,11 @@
           onRepoPull: repoPull,
           onRepoPush: repoPush,
           onRepoCopyPath: repoCopyPath,
+          /* v0.5.0：标题行右键的「添加仓库… / 添加排除目录… / 已排除的目录 ›」。
+             只在这两处（历史页、变更页左栏）给 —— 配置页的受控单选变体与说明页
+             那份清单拿的是 repoBaseProps，于是一个手势都不多。 */
+          onRepoExclude: repoExclude,
+          onRepoUnexclude: repoUnexclude,
         })
       }
 

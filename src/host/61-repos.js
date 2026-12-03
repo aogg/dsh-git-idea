@@ -60,11 +60,62 @@ const REPO_LIST_MAX = 64
    不在（`[ -d ]` 不成立）的不扫、发 `DX<序号>:<目录>` —— 客户端要把它摆进
    missing 让人移除，不是安静地装作没登记过。每个目录独立过一遍 head 封顶：
    一个登记目录扫爆了不该吃掉别的目录的配额。 */
-function reposScanCommand(workspace, manual, dirs) {
+/* find 的 `-path` 模式要当 glob 看：路径里真有一个 `*`、`?`、`[`、`]`（或者反斜杠）
+   时，不转义就会匹配到别的目录（实测：排除 `/ws/a[1]` 会连 `/ws/a1` 一起剪掉）。
+   逐个字符加反斜杠是 find/fnmatch 的转义写法（不用 -name 那一套，-path 同样认）。
+   与 shq 是两件事：shq 负责「这个字符串原样送到 shell」，这里负责「到了 find 手里
+   它还是一个字面路径」。 */
+function findGlobEscape(value) {
+  const raw = String(value == null ? '' : value)
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw.charAt(i)
+    if (ch === '\\' || ch === '*' || ch === '?' || ch === '[' || ch === ']') out += '\\' + ch
+    else out += ch
+  }
+  return out
+}
+
+/* ── 排除目录的 find 剪枝条件（任意级子孙）──
+
+   语义是「这个目录连同它下面**任意深度**的后代都不扫」。`-prune` 只对「命中的那个
+   目录」生效 —— 它让 find 不再往里走，于是整棵子树自然消失，不需要按层写条件。
+   两条 `-path`：目录自身（`/ws/vendor`）与它的任意级后代（`/ws/vendor/*`）。后者在
+   前者已经 `-prune` 掉的实际运行里是冗余的（find 到不了那些节点），但它把语义写成了
+   不依赖遍历顺序的样子：即便某个 find 实现先判后一条、或起点不是 `/ws/vendor` 的
+   祖先，`/ws/vendor/a/b/c/d` 也照样命中。
+
+   为什么 `*` 能跨层：find 的 `-path` 走 fnmatch，**默认不启用 FNM_PATHNAME**，
+   `*` 匹配包括 `/` 在内的任意字符，所以 `/ws/vendor/*` 一次性覆盖全部层级 ——
+   这正是「不限一层」的实现。模式里的字面路径先过 findGlobEscape，再 shq 送进 shell。 */
+function reposExcludePrune(excluded) {
+  const parts = []
+  const list = Array.isArray(excluded) ? excluded : []
+  for (let i = 0; i < list.length; i += 1) {
+    const one = repoKeyOf(String(list[i] == null ? '' : list[i]))
+    /* 根目录不是一条可排除的项（排除 `/` 等于什么都不扫）：保存那一头已经拒了
+       等于工作区根的路径，这里再兜一次。 */
+    if (one.length === 0 || one === '/') continue
+    const glob = findGlobEscape(one)
+    parts.push('-path ' + shq(glob))
+    parts.push('-path ' + shq(glob + '/*'))
+  }
+  if (parts.length === 0) return ''
+  return '\\( ' + parts.join(' -o ') + ' \\) -prune -o '
+}
+
+function reposScanCommand(workspace, manual, dirs, excluded) {
   const skip = REPO_SCAN_SKIP.map(function (name) { return '-name ' + shq(name) }).join(' -o ')
+  /* 排除项插在「跳过名单」与「找 .git」之间：跳过名单管依赖目录名，排除项管读者
+     点名的那几棵子树，两者都是「别往里走」，但原因与落点不同，各判各的。
+     起点先过 repoKeyOf（去尾斜杠）：`-path` 的绝对模式要与 find 输出的路径逐字对齐，
+     起点写着 `/ws/` 而排除项是 `/ws/vendor` 时，find 吐的是 `/ws//vendor`，一条都对
+     不上 —— 归一化起点就没有这种拼法差异。 */
+  const root = shq(repoKeyOf(String(workspace == null ? '' : workspace)))
+  const prune = reposExcludePrune(excluded)
   const lines = [
-    '{ find ' + shq(workspace) + ' -maxdepth ' + String(REPO_SCAN_DEPTH)
-      + ' \\( ' + skip + ' \\) -prune -o -name .git -prune -print 2>/dev/null'
+    '{ find ' + root + ' -maxdepth ' + String(REPO_SCAN_DEPTH)
+      + ' \\( ' + skip + ' \\) -prune -o ' + prune + '-name .git -prune -print 2>/dev/null'
       + ' | head -n ' + String(REPO_SCAN_HEAD)
       + ' | while IFS= read -r p; do',
     'case "$p" in */.git) ;; *) continue ;; esac',
@@ -77,11 +128,16 @@ function reposScanCommand(workspace, manual, dirs) {
       + '; else printf \'G:%s\\n\' ' + quoted + '; fi')
   }
   for (let i = 0; i < dirs.length; i += 1) {
-    const quoted = shq(dirs[i])
+    /* 原样拼进 `[ -d ]` 与 `DX:`（答复要按它和配置里的登记项对上号，去尾斜杠会让
+       「目录已不在」与 keptDirs 对不上），只有 find 的起点过 repoKeyOf —— 理由与
+       工作区那半相同（`-path` 要对齐 find 吐出来的拼法）。 */
+    const raw = String(dirs[i] == null ? '' : dirs[i])
+    const quoted = shq(raw)
+    const root = shq(repoKeyOf(raw))
     const tag = 'D' + String(i)
     lines.push('if [ -d ' + quoted + ' ]; then')
-    lines.push('{ find ' + quoted + ' -maxdepth ' + String(REPO_SCAN_DEPTH)
-      + ' \\( ' + skip + ' \\) -prune -o -name .git -prune -print 2>/dev/null'
+    lines.push('{ find ' + root + ' -maxdepth ' + String(REPO_SCAN_DEPTH)
+      + ' \\( ' + skip + ' \\) -prune -o ' + prune + '-name .git -prune -print 2>/dev/null'
       + ' | head -n ' + String(REPO_SCAN_HEAD)
       + ' | while IFS= read -r p; do',
     'case "$p" in */.git) ;; *) continue ;; esac',
@@ -123,6 +179,18 @@ function hiddenReposOf(config, workspace) {
   return list === undefined ? [] : list
 }
 
+/* 被排除的目录（v0.5.0，与上面三份清单平行、同一副骨架）：语义 = **排除该目录及其
+   任意级子孙**。它不参与「过滤清单」，而是参与**扫描本身**：那两处 find 把整棵子树
+   剪掉（reposScanCommand 的 prune），所以它下面的仓库压根不会被发现 —— 与 hiddenRepos
+   的「扫到了但不显示」是两件事（那个仍要付遍历的钱，大目录树上正是这里省下的）。
+   写入口是 git/repos-save 的 exclude / unexclude，读入口是下面 readWorkspaceRepos 的
+   `excluded` 字段（客户端标题行用它在菜单里列「已排除的目录（N）」）。 */
+function excludedDirsOf(config, workspace) {
+  const map = config != null && config.excludedDirs != null ? config.excludedDirs : null
+  const list = map == null ? undefined : map[repoKeyOf(workspace)]
+  return list === undefined ? [] : list
+}
+
 /* 一条路径是不是在这本隐藏账里。存储里的路径与清单里的路径可能只差尾部斜杠
    （读者手填过 /a/b/，扫描给的是 /a/b），所以按 repoKeyOf 的口径比 —— 与分组、
    与 Host 的配置键都是同一个读法。只有根目录 '/' 例外地保留它自己。 */
@@ -145,11 +213,14 @@ async function readWorkspaceRepos(input) {
      面板可能正看着工作区外的某个路径，而仓库清单跟随的是项目本身。 */
   const workspace = sessionWorkdir(input)
   if (workspace === undefined) {
-    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [] }
+    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], links: [], dirs: [], dirRepos: {}, hidden: [], excluded: [] }
   }
   const config = await readConfigFile()
   const manual = manualReposOf(config, workspace)
   const dirs = repoDirsOf(config, workspace)
+  /* 排除账（excludedDirsOf）：只喂给下面的扫描命令（它不会出现在「被过滤的清单」里
+     —— 那些仓库根本没被扫到），另外原样带回答复，供客户端画「已排除的目录（N）」。 */
+  const excluded = excludedDirsOf(config, workspace).slice()
   /* 隐藏账（hiddenReposOf）：下面所有「仓库清单」的数组都按它过滤 —— 一次过滤，
      面板的每一处消费者（变更页「全部」计数、历史页仓库下拉、工作树页的仓库组、配置页
      「仓库」组）一起变短，客户端不再自己过滤一遍（两边各写一份迟早漂移）。登记目录
@@ -167,9 +238,10 @@ async function readWorkspaceRepos(input) {
   /* 30s：正常工作区这条 find 是毫秒级的，但慢挂载上的大树真能走好几秒 —— 它不常
      发生，可一旦发生不该把后面的请求都堵到默认的 120s。登记目录在同一趟里扫，
      超时预算共用这一份。 */
-  const probe = await invoke(reposScanCommand(workspace, manual, dirs), argsAt(input, sessionWorkdir(input)), null, { timeoutMs: 30000 })
+  const probe = await invoke(reposScanCommand(workspace, manual, dirs, excluded), argsAt(input, sessionWorkdir(input)), null, { timeoutMs: 30000 })
   if (probe.exitCode !== 0 && probe.stdout.length === 0) {
     return { ok: false, error: 'scan-failed', workspace: workspace, repos: [], manual: manual, missing: [], links: [], dirs: [], dirRepos: {}, hidden: hidden.slice(0, REPO_LIST_MAX),
+      excluded: excluded.slice(0, REPO_LIST_MAX),
       stderr: probe.stderr.slice(0, 400), sandboxDenied: probe.sandboxDenied === true }
   }
   const found = []
@@ -266,6 +338,10 @@ async function readWorkspaceRepos(input) {
     /* 隐藏账：排序 + 封顶（与别的清单同一套口径）。它是「藏了哪些」的完整答案，
        恢复入口（折叠标题行右键）逐条读它。 */
     hidden: hidden.slice(0, REPO_LIST_MAX).sort(),
+    /* 排除账：同样是「这个工作区排除了哪些」的完整答案（排序 + 封顶，与其它清单同一
+       套口径）。客户端标题行右键据此画「已排除的目录（N）›」并逐条取消排除；它**不**
+       过滤任何清单 —— 排除是在扫描里生效的，扫不到的仓库自然不在上面那几份里。 */
+    excluded: excluded.slice(0, REPO_LIST_MAX).sort(),
     truncated: visibleFound.length > REPO_LIST_MAX,
   }
 }
@@ -283,33 +359,48 @@ async function readWorkspaceRepos(input) {
    隐藏也**不做磁盘探测**（账本动作：那个目录此刻在不在、还是不是仓库，是下一次
    读清单时的事，恢复一个已经不在的路径照样允许 —— 它落回 missing 行，可以再用
    「从列表移除」清掉）。三个动作都是写完返回最新清单（readWorkspaceRepos 的答复
-   已经按新账过滤过），客户端一次往返就把整份列表换成新的。 */
+   已经按新账过滤过），客户端一次往返就把整份列表换成新的。
+
+   v0.5.0 再加两个动作 exclude / unexclude（标题行右键「添加排除目录…」与「已排除
+   的目录 ›」里的取消排除）：语义是**排除该目录及其任意级子孙**，落进 excludedDirs，
+   由 reposScanCommand 的 find 剪枝生效。与 hide 的两点不同，都写在这里：
+     · **必须探测磁盘**：排除的是一个「扫描范围」，路径不存在（写错了）、是文件、
+       或者等于工作区根本身（那会把整个工作区排除干净、一个仓库都扫不出来）时，
+       存下去只会让读者以为生效了。所以这一条跟 add 一样先问一趟 shell。
+     · 重复添加是**幂等成功**（与 add 的同值早退同一纪律）：不写盘、原样返回当前
+       清单，客户端照常刷新、照常说「已排除」—— 读者点重了一下不是错误。 */
 async function saveWorkspaceRepo(input) {
   const workspace = sessionWorkdir(input)
   if (workspace === undefined) {
-    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], dirs: [], dirRepos: {}, hidden: [] }
+    return { ok: false, error: 'no-path', workspace: null, repos: [], manual: [], missing: [], dirs: [], dirRepos: {}, hidden: [], excluded: [] }
   }
   const add = input != null && isStr(input.add) ? input.add.trim() : ''
   const remove = input != null && isStr(input.remove) ? input.remove.trim() : ''
   const hide = input != null && isStr(input.hide) ? input.hide.trim() : ''
   const unhide = input != null && isStr(input.unhide) ? input.unhide.trim() : ''
   const unhideAll = input != null && input.unhideAll === true
+  const exclude = input != null && isStr(input.exclude) ? input.exclude.trim() : ''
+  const unexclude = input != null && isStr(input.unexclude) ? input.unexclude.trim() : ''
   const given = (add.length > 0 ? 1 : 0) + (remove.length > 0 ? 1 : 0)
     + (hide.length > 0 ? 1 : 0) + (unhide.length > 0 ? 1 : 0) + (unhideAll === true ? 1 : 0)
+    + (exclude.length > 0 ? 1 : 0) + (unexclude.length > 0 ? 1 : 0)
   if (given !== 1) {
     /* 老两条（add / remove）之间的冲突与「一个都没给」沿用原来那句话：既有调用方与
-       回归套件（gp61 / gp82）钉的就是它，这一轮只是多了三个动作，不是改了老规矩。 */
+       回归套件（gp61 / gp82 / gp103）钉的就是它，这一轮只是又多了两个动作，不是改了
+       老规矩。 */
     const legacy = hide.length === 0 && unhide.length === 0 && unhideAll !== true
+      && exclude.length === 0 && unexclude.length === 0
     return {
       ok: false,
       error: legacy ? 'exactly one of add or remove is required'
-        : 'exactly one of add, remove, hide, unhide or unhideAll is required',
+        : 'exactly one of add, remove, hide, unhide, unhideAll, exclude or unexclude is required',
     }
   }
   const config = await readConfigFile()
   let list = manualReposOf(config, workspace).slice()
   let dirList = repoDirsOf(config, workspace).slice()
   let hiddenList = hiddenReposOf(config, workspace).slice()
+  let excludedList = excludedDirsOf(config, workspace).slice()
   if (add.length > 0) {
     if (isStoredPath(add) !== true) return { ok: false, error: 'absolute path required', path: add }
     const check = await probeShell(input, 'if [ -e ' + shq(add) + '/.git ]; then echo repo; elif [ -d ' + shq(add) + ' ]; then echo dir; else echo none; fi')
@@ -347,22 +438,88 @@ async function saveWorkspaceRepo(input) {
     /* 账上本来就没有这一条：一个字节不写，原样返回当前清单。 */
     if (next.length === hiddenList.length) return await readWorkspaceRepos(input)
     hiddenList = next
+  } else if (exclude.length > 0) {
+    /* 排除一个目录（及其任意级子孙）。三条守卫，全部在写盘之前过，任何一条不过都
+       返回 ok:false + 一句中文，配置一个字节不动：
+         ① 必须是绝对路径（isStoredPath：本地 / 开头，ssh:// 工作区是本插件一贯的
+            拼法）；② 必须存在、且真的是一个目录（是文件给另一句话）；③ 不能等于
+            工作区根 —— 那等于把整个工作区排除掉，扫描将永远一个仓库都扫不出来，
+            与其让它「看起来生效了」，不如当场说清。 */
+    if (isStoredPath(exclude) !== true) {
+      return {
+        ok: false, error: 'absolute path required', path: exclude,
+        stderr: '要排除的是哪个目录？路径必须是绝对路径（本地以 / 开头；ssh:// 工作区用 ssh://<主机>/<路径> 的拼法）',
+      }
+    }
+    if (repoPathSame(exclude, workspace) === true) {
+      return {
+        ok: false, error: 'workspace-root', path: exclude,
+        stderr: '这是会话工作区本身：把它排除掉就一个仓库都扫不出来了 —— 要排除的是工作区里面的某棵子树',
+      }
+    }
+    const probe = await probeShell(input, 'if [ -d ' + shq(exclude) + ' ]; then echo dir; elif [ -e ' + shq(exclude) + ' ]; then echo file; else echo none; fi')
+    const kind = probe.stdout.trim()
+    if (kind !== 'dir') {
+      if (kind === 'file') {
+        return {
+          ok: false, error: 'not-a-directory', path: exclude,
+          stderr: '这是一个文件，不是目录 —— 只能排除目录（连同它下面任意层级的子孙）',
+        }
+      }
+      if (kind === 'none') {
+        return {
+          ok: false, error: 'missing', path: exclude,
+          stderr: '这个目录不存在：' + exclude,
+        }
+      }
+      /* 探不动（远端通道断、权限、沙箱）：如实说，别把它当成「不存在」。 */
+      const said = probe.stderr.trim()
+      return {
+        ok: false, error: 'probe-failed', path: exclude,
+        sandboxDenied: probe.sandboxDenied === true,
+        stderr: '看不了这个路径：' + (said.length > 0 ? said : '退出码 ' + String(probe.exitCode)) + ' —— 没有写进配置',
+      }
+    }
+    /* 同一条已经在账上（尾部斜杠的写法差异不算两条）：幂等成功，不写盘。 */
+    let already = false
+    for (let i = 0; i < excludedList.length; i += 1) if (repoPathSame(excludedList[i], exclude)) already = true
+    if (already === true) return await readWorkspaceRepos(input)
+    /* 存归一化之后的拼法（去尾斜杠）：`-path` 模式与 find 吐出来的绝对路径要逐字
+       对得上，两处拼法差一个斜杠就剪不掉。repoPathSame 之后也认这条账。 */
+    excludedList.push(repoKeyOf(exclude))
+  } else if (unexclude.length > 0) {
+    /* 取消排除：校验与那边同一套（绝对路径、不能是工作区根），但**不探测磁盘** ——
+       要取消的是一条「扫描范围」，盘上那个目录已经没了也照样该能从账上清掉（与
+       unhide 同一条纪律：账本动作不做磁盘探测）。 */
+    if (isStoredPath(unexclude) !== true) {
+      return {
+        ok: false, error: 'absolute path required', path: unexclude,
+        stderr: '要取消排除的是哪个目录？路径必须是绝对路径（本地以 / 开头；ssh:// 工作区用 ssh://<主机>/<路径> 的拼法）',
+      }
+    }
+    const next = []
+    for (let i = 0; i < excludedList.length; i += 1) if (repoPathSame(excludedList[i], unexclude) !== true) next.push(excludedList[i])
+    /* 账上本来就没有这一条：一个字节不写，原样返回当前清单。 */
+    if (next.length === excludedList.length) return await readWorkspaceRepos(input)
+    excludedList = next
   } else {
-    /* 全部恢复：账本来就是空的就一个字节不写。 */
     if (hiddenList.length === 0) return await readWorkspaceRepos(input)
     hiddenList = []
   }
   /* 写的还是那份完整配置（readConfigFile 拿到的已是归一化过的，repos 随行）；只动
-     这一个工作区的那一条，别的键原样带过去。三份清单一并写：add / remove 那一支
-     只改了自己那份，另外两份写回的是原值（writeConfigFile 会归一化，空数组那一格
-     因此自然消失 —— 全部恢复之后配置里不留一行空账）。 */
+     这一个工作区的那一条，别的键原样带过去。四份清单一并写：add / remove /
+     hide / exclude 那几支只改了自己那份，另外几份写回的是原值（writeConfigFile 会
+     归一化，空数组那一格因此自然消失 —— 全部恢复 / 取消完排除之后配置里不留一行
+     空账）。 */
   const repos = Object.assign({}, config.repos)
   repos[repoKeyOf(workspace)] = list
   const repoDirs = Object.assign({}, config.repoDirs)
   repoDirs[repoKeyOf(workspace)] = dirList
   const hiddenRepos = Object.assign({}, config.hiddenRepos)
   hiddenRepos[repoKeyOf(workspace)] = hiddenList
-  const written = await writeConfigFile(Object.assign({}, config, { repos: repos, repoDirs: repoDirs, hiddenRepos: hiddenRepos }), argsAt(input, null))
+  const excludedDirs = Object.assign({}, config.excludedDirs)
+  excludedDirs[repoKeyOf(workspace)] = excludedList
+  const written = await writeConfigFile(Object.assign({}, config, { repos: repos, repoDirs: repoDirs, hiddenRepos: hiddenRepos, excludedDirs: excludedDirs }), argsAt(input, null))
   if (written.ok !== true) return written
   /* 答复带的是合并后的新清单：客户端一次往返就能把整份列表换成新的。 */
   return await readWorkspaceRepos(input)
@@ -598,4 +755,136 @@ async function repoDeleteRun(input) {
   return Object.assign({}, fresh, {
     ok: true, repo: target, absolute: targetAbsolute, removed: removed,
   })
+}
+
+/* ── 列一层目录（git/fs-dirs）：给「选择目录」弹窗用的只读接口 ──
+
+   仓库树标题行右键的「添加仓库…」与「添加排除目录…」都先用一个弹窗选本机目录
+   （交互照 dsh-ssh-workspace 的「选择本地目录」）。这个接口是那个弹窗的唯一数据源：
+   只列**一层**（不递归），默认只回目录，`all: true` 时也回文件（弹窗现在不用它，
+   留着是因为「挑一个文件」是同一个对话框迟早要答的问题，多一个分支比多一条 RPC 便宜）。
+
+   几个刻意的取舍：
+
+     · **命令行而不是 fs 服务**：与这个文件别的探测同一条路（invoke + 会话自己的
+       沙箱策略），ssh:// 工作区的会话因此天然答的是**那台远端机器**上的目录 ——
+       「本机」在这个插件里一贯指「这个会话的命令在哪台机器上跑」。本地会话就是
+       本机，一个字节的额外逻辑都没有。
+     · **path 缺省取会话工作区**：弹窗一打开就该落在项目里，而不是读者的家目录。
+     · `parent` 由 Host 算（字符串切，不 stat）：根目录答 null，弹窗据此把「返回上级」
+       按钮置灰。Windows 盘符根（`D:/`）同样答 null。
+     · 符号链接**按目录处理**（`[ -d ]` 跟随），但只列一层，所以不存在递归问题；
+       断链（指向不存在）既不是目录也不是文件，安静跳过。
+     · 只读：不建目录、不改任何东西。名字里带换行的那种目录这条协议表达不了（行协议
+       的老限制），跳过不影响其它项。
+
+   答复：`{ ok, path, parent, entries: [{name, path}], truncated, code?, error? }`。
+   错误时 `error` 直接是中文句子（弹窗原文照抄成「无法加载目录：…」），`code` 是给
+   排障用的短码。 */
+const FS_DIRS_MAX = 500
+
+/* 上一级目录：根 / 盘符根答 null，其余切掉最后一段。纯字符串（片段里没有 node:path，
+   远端也不该为此多跑一趟）。 */
+function fsDirParentOf(absolute) {
+  if (!isStr(absolute) || absolute.length === 0) return null
+  if (absolute === '/') return null
+  const drive = /^([A-Za-z]:)\//.exec(absolute)
+  if (drive !== null) {
+    /* `D:/x` → `D:/`；`D:/` 自己已经是根，答 null（盘符根没有上一级）。 */
+    const lead = drive[1]
+    if (absolute.length <= lead.length + 1) return null
+    const at = absolute.lastIndexOf('/')
+    return at <= lead.length ? lead + '/' : absolute.slice(0, at)
+  }
+  const cut = absolute.lastIndexOf('/')
+  if (cut < 0) return null
+  return cut === 0 ? '/' : absolute.slice(0, cut)
+}
+
+async function fsDirsSnapshot(input) {
+  const raw = input != null && isStr(input.path) ? input.path.trim() : ''
+  const workspace = sessionWorkdir(input)
+  const target = raw.length > 0 ? raw : (isStr(workspace) ? workspace : '')
+  if (target.length === 0) {
+    return {
+      ok: false, code: 'no-path', error: '这个会话的工作区还没确定，先打开一个工作区再选目录',
+      path: null, parent: null, entries: [],
+    }
+  }
+  if (isStoredPath(target) !== true) {
+    return {
+      ok: false, code: 'absolute path required',
+      error: '要列的是哪个目录？路径必须是绝对路径（本地以 / 开头；ssh:// 工作区用 ssh://<主机>/<路径> 的拼法）',
+      path: target, parent: null, entries: [],
+    }
+  }
+  /* 存储拼法（可能是 ssh://<alias>/<远端绝对路径>）与 shell 认的绝对路径是两样：
+     命令里要用后者，答复里要用前者（客户端拿答复的 path 继续往下走）。远端那一半
+     的换算在本插件里是 fileOpRemoteAbsolute / fileOpCollapse 这一套（79e-fileops.js），
+     与 repoDeleteRun 同一个用法。 */
+  const remote = remotePartsOf(target)
+  const absolute = fileOpCollapse(remote === undefined
+    ? fileOpTrimSlash(target)
+    : fileOpTrimSlash(fileOpRemoteAbsolute(remote.remotePath)))
+  if (absolute.length === 0) {
+    return { ok: false, code: 'absolute path required', error: '这个路径不像一条绝对路径', path: target, parent: null, entries: [] }
+  }
+  /* 一条命令答完三种拒绝 + 一份清单：在不在、是不是目录、读不读得动，然后才是列举。
+     `-mindepth 1` 跳过起点自己，`-maxdepth 1` 只列一层；目录判定放在 while 里做，
+     因为 `-type d` 不跟随符号链接，而读者选目录时看到的那条链接几乎总是个目录。 */
+  const wantFiles = input != null && input.all === true
+  const script = 'd=' + shq(absolute) + '\n'
+    + 'if [ ! -e "$d" ]; then printf \'E:missing\\n\'\n'
+    + 'elif [ ! -d "$d" ]; then printf \'E:not-a-directory\\n\'\n'
+    + 'elif [ ! -r "$d" ] || [ ! -x "$d" ]; then printf \'E:denied\\n\'\n'
+    + 'else find "$d" -mindepth 1 -maxdepth 1 -print 2>/dev/null | while IFS= read -r one; do\n'
+    + 'if [ -d "$one" ]; then printf \'D:%s\\n\' "$one"\n'
+    + (wantFiles === true ? 'elif [ -f "$one" ]; then printf \'F:%s\\n\' "$one"\n' : '')
+    + 'fi\ndone\nfi\n'
+  const probe = await invoke(script, argsAt(input, sessionWorkdir(input)), null, { timeoutMs: 20000 })
+  const lines = probe.stdout.split('\n')
+  const entries = []
+  let truncated = false
+  let refused = ''
+  for (let i = 0; i < lines.length; i += 1) {
+    const row = lines[i]
+    if (row.length === 0) continue
+    if (row.indexOf('E:') === 0) { refused = row.slice(2); continue }
+    const kind = row.charAt(0)
+    if ((kind !== 'D' && kind !== 'F') || row.charAt(1) !== ':') continue
+    const full = row.slice(2)
+    if (full.length === 0) continue
+    if (entries.length >= FS_DIRS_MAX) { truncated = true; continue }
+    const at = full.lastIndexOf('/')
+    const name = at < 0 ? full : full.slice(at + 1)
+    if (name.length === 0) continue
+    /* 答复里的路径回到「存储拼法」：远端工作区补回 ssh://<alias> 前缀，客户端手里的
+       path 于是与服务端同一套写法（下一次请求原样递回来），配置里的角色也一致。
+       形状固定 {name, path}（`all: true` 只是可能多回几条文件，字段不换）。 */
+    entries.push({ name: name, path: remote === undefined ? full : 'ssh://' + remote.alias + full })
+  }
+  if (refused.length > 0) {
+    const said = refused === 'missing'
+      ? '这个目录不存在：' + absolute
+      : (refused === 'not-a-directory'
+        ? '这不是一个目录：' + absolute
+        : '没有读这个目录的权限：' + absolute)
+    return { ok: false, code: refused, error: said, path: target, parent: null, entries: [] }
+  }
+  /* 命令本身失败（不是上面那三种，例如远端通道断了）且没有任何输出：如实报。 */
+  if (probe.exitCode !== 0 && lines.length <= 1) {
+    const stderr = probe.stderr.trim()
+    return {
+      ok: false, code: 'list-failed',
+      error: '列不出这个目录：' + (stderr.length > 0 ? stderr : '退出码 ' + String(probe.exitCode)),
+      path: target, parent: null, entries: [], sandboxDenied: probe.sandboxDenied === true,
+    }
+  }
+  entries.sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0) })
+  const parentAbsolute = fsDirParentOf(absolute)
+  return {
+    ok: true, path: target,
+    parent: parentAbsolute === null ? null : (remote === undefined ? parentAbsolute : 'ssh://' + remote.alias + parentAbsolute),
+    entries: entries, truncated: truncated,
+  }
 }

@@ -339,6 +339,14 @@ onRpc('git/repos', function (input) { return readWorkspaceRepos(input) })
 
 onRpc('git/repos-save', function (input) { return saveWorkspaceRepo(input) })
 
+/* 列一层目录（61-repos.js 末尾的 fsDirsSnapshot）：仓库树标题行右键那两项
+   「添加仓库…」「添加排除目录…」共用的「选择目录」弹窗的唯一数据源。只读、
+   不进读缓存、不进「命令」页（不是 git 命令）；`path` 缺省取会话工作区 ——
+   弹窗一打开落在项目里而不是读者的家目录。ssh:// 工作区的会话答的是那台远端
+   机器上的目录（「本机」= 这个会话的命令在哪台机器上跑），本地会话就是本机。
+   错误一律 ok:false + 中文 `error`（不存在 / 不是目录 / 没权限），弹窗原样显示。 */
+onRpc('git/fs-dirs', function (input) { return fsDirsSnapshot(input) })
+
 /* 真实删除一个仓库的文件夹（61-repos.js 末尾的 repoDeleteRun，v0.4.0）：把磁盘上的
    整个目录递归删掉（含 .git、未跟踪文件、未提交改动、没推送的提交），不可恢复 ——
    客户端是两段式确认（第一次点只变红字）以后才发到这里。守卫全在动磁盘之前过：
