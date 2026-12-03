@@ -5091,6 +5091,34 @@
         const since = dateSince(datePreset)
         if (since.length > 0) request.since = since
         if (pathFilter.length > 0) request.path = pathFilter
+        /* ── 首帧垫底（63b-logstore.js 的盘账）──
+
+           刷新后 / 刚打开面板时内存里的 graph 是空的，首帧只能画「正在读取提交历史…」，
+           要等 git/graph 回来。盘上记着「这个仓库 + 这组筛选」上次那份答复，就先把它
+           setGraph 画出来（列表不空、图能画）；git/graph 下面照发 —— 不拦读、不省读、
+           不加轮询、不加定时器，答复一到整份覆盖。
+
+           命中条件是三样：同一仓库（生效仓库还没解析出来时用身份答复里的 repo，答复
+           本来就按它记）、同一份查询签名（logGraphTag，见 63b）、盘上那份 page 不小于
+           这次的 maxCount（盘上要得比这次少就可能缺后段提交，宁可当没垫）。
+
+           内存里已有同一个仓库的 ok 答复时不被盘账盖：那份是本次运行刚读回来的，只旧
+           不新的盘账不许把它换掉；换仓库（仓库路径不同）则照常垫新仓库那份，免得等待
+           期间一直画着上一个仓库的列表。
+
+           选中行不凭缓存决定：盘账只喂列表首帧与图，selected / 提交详情一律等真答复
+           （答复里若还有 pickedCommit 才保留选中并读详情）—— 列表不许替读者选。 */
+        const seedRepo = appliedRepo.length > 0 ? appliedRepo : treeKey(work, '')
+        const graphTag = logGraphTag(request)
+        if (seedRepo.length > 0) {
+          const seed = logGraphStored.get(seedRepo, graphTag, maxCount)
+          if (seed != null) {
+            setGraph(function (previous) {
+              if (previous != null && previous.ok === true && text(previous.repo) === seedRepo) return previous
+              return seed
+            })
+          }
+        }
         /* 这次读要亮的那句话在这里定下来：搜索词非空＝「搜索中…」，其余（作者/时间/
            路径/分支范围、加载更多、⟳、清空搜索）＝「读取中…」。上不上屏、什么时候撤
            由阈值与 seq 说了算（见 logBusy* 与 LOG_BUSY_* 的注释）。 */
@@ -5106,6 +5134,15 @@
         callHost('git/graph', request).then(function (data) {
           endBusy()
           if (!alive) return
+          /* 盘账的写入口（63b-logstore.js）：ok 答复按「仓库 + 签名」落一格（put 内部
+             再清洗一遍、超预算就不写盘）；ok:false（仓库没了 / git 出错）删掉该仓该签名
+             的账并落盘；data 为空不当作业务失败（运输层失败走下面那个 catch，同样不删，
+             让下次刷新还有垫底）。仓库按答复里的 repo 记 —— 请求里常常只有会话 id。 */
+          const replyRepo = data != null && text(data.repo).length > 0 ? text(data.repo) : seedRepo
+          if (replyRepo.length > 0) {
+            if (data != null && data.ok === true) logGraphStored.put(replyRepo, graphTag, maxCount, data)
+            else if (data != null) logGraphStored.drop(replyRepo, graphTag)
+          }
           setGraph(data)
           /* Nothing is selected until a commit is clicked. Re-reading the history
              keeps whatever was picked if it is still in the new list, and drops it
@@ -5149,6 +5186,10 @@
            63-storedlists.js 的 loadStoredLists，懒加载一次，随后的首帧垫底读就能
            命中（loadChipLabels 同一条先例）。 */
         loadStoredLists(doc)
+        /* 历史页中间那份提交列表（git/graph 答复）的垫底账同在这里交 doc：
+           63b-logstore.js 的 logGraphStored.load，懒加载一次，随后的首帧垫底读就能
+           命中（与上面 loadStoredLists 同一排、同一条先例）。 */
+        logGraphStored.load(doc)
         loadPluginConfig()
         /* 面板先于 chip 到场时的兜底：后端账这一问也在这里发（appliedAsked 去重，
            与 chip 谁先到都只问一次）。 */

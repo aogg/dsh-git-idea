@@ -92,6 +92,10 @@ export const TARGETS = [
       'src/client/61-filemenu.js',
       'src/client/62-branchstate.js',
       'src/client/63-storedlists.js',
+      /* 63b 紧跟 63：历史页中间那份提交列表（git/graph 答复）的首帧垫底账，形状
+         与 63 的三层同宗（懒加载一次 / 读入清洗 / LRU / 写失败吞掉），只是键多一
+         个查询签名维度、多一份字节预算。排在 63 之后只是因为读起来是同一条主题。 */
+      'src/client/63b-logstore.js',
       'src/client/64-branchhistory.js',
       'src/client/70-branchpicker.js',
       'src/client/78-actions.js',
