@@ -246,6 +246,120 @@ async function panelSnapshot(input) {
   return await cached(target, 'panel', function () { return readPanel(input, target, []) })
 }
 
+/* ── the commit-record format, written once ──
+
+   Both reads below — the message search and the hash-prefix read — hand the
+   answer to the same parser, so they have to print the same shape. Field order
+   (0–8): hash short name email date subject refs parents body; `%b` is last so
+   the 0–7 indexes 66-refs.js already reuses do not move. */
+const LOG_RECORD_FORMAT = '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1f%P%x1f%b%x1e'
+
+/* ── 搜索框也认提交 ID 前缀 ──
+
+   `--grep` 只翻提交信息（subject 与 body），提交 ID 一个字节都不看 —— 读者把
+   历史页看到的短 hash（`c89bb9d`）或完整的 40 位贴进搜索框，得到的是空列表。
+   所以当搜索词本身长得像一个 hash 前缀时，消息匹配之外再按对象名匹配一次：
+
+     · 4 位起才当 hash：`--disambiguate` 在多数仓库里对 1–3 位会命中一大片对象，
+       而这么短的词更像是在搜版本号 / 缩写；
+     · `.*` 正则模式不参与（读者明确在写正则，不该把一个纯 hex 的 pattern 当成
+       两个意思）；`Cc` 不参与（十六进制大小写等价）；
+     · 只有真的像 hex 才多跑那几条 git 命令，普通消息搜索一个字节都不变。 */
+const HASH_SEARCH_RE = /^[0-9a-f]{4,40}$/i
+const OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
+function hashSearchOf(search, regex) {
+  if (regex === true || search.length < 4) return ''
+  return HASH_SEARCH_RE.test(search) ? search.toLowerCase() : ''
+}
+
+/* ── 按 hash 前缀读提交记录 ──
+
+   四条约束都来自「它必须和消息搜索是同一份历史」：范围可达到（`--all` 时任一
+   ref 可达，否则必须是那个 ref 的祖先）、author/since/until/path 同一套过滤、
+   同一种记录格式。任何一步失败都回空数组 —— 消息匹配已经在调用方手里，不能因为
+   多出来的这条 hash 通道把整次读取打挂。 */
+async function hashCommitRecords(args, prefix, ref, allRefs, filters) {
+  /* 没有对象以这个前缀开头时 `--disambiguate` 退出码 0、输出为空：查不到不是错误。 */
+  const found = await git(args, ['rev-parse', '--disambiguate=' + prefix], null, {})
+  if (found.exitCode !== 0) return []
+  const lines = found.stdout.split('\n')
+  const objects = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const one = lines[i].trim()
+    if (one.length > 0 && OBJECT_ID_RE.test(one)) objects.push(one.toLowerCase())
+  }
+  if (objects.length === 0) return []
+  /* 4 位前缀同样会撞上 blob / tree，`git log` 不该看到它们。一次
+     `cat-file --batch-check` 回答整张候选表（stdin 里一行一个对象名）。 */
+  const typed = await git(args, ['cat-file', '--batch-check'], null, { stdin: objects.join('\n') + '\n' })
+  if (typed.exitCode !== 0) return []
+  const typedRows = typed.stdout.split('\n')
+  const candidates = []
+  for (let i = 0; i < typedRows.length; i += 1) {
+    const parts = typedRows[i].trim().split(' ')
+    if (parts.length >= 2 && parts[1] === 'commit' && OBJECT_ID_RE.test(parts[0])) {
+      candidates.push(parts[0].toLowerCase())
+    }
+  }
+  if (candidates.length === 0) return []
+
+  /* ── 只留当前历史范围里可达的那个 ──
+     `rev-list <cand> --not <scope>` 为空 ⇔ cand 的祖先全在 scope 里 ⇔ cand 是
+     scope 的祖先（cand 自己也在自己的祖先里）。悬空提交、别的分支上的提交因此
+     都不会出现在「当前分支」的历史里；`--all` 时只要被任意 ref 可达就算。 */
+  const reachable = []
+  for (let i = 0; i < candidates.length; i += 1) {
+    const walked = ['rev-list', candidates[i], '--not']
+    if (allRefs) walked.push('--all')
+    else walked.push(ref)
+    const reach = await git(args, walked, null, {})
+    if (reach.exitCode !== 0) continue
+    if (reach.stdout.trim().length === 0) reachable.push(candidates[i])
+  }
+  if (reachable.length === 0) return []
+
+  /* ── author / since / until / path 也得自己套 ──
+     `git log --no-walk` 只负责「把这些提交列出来」：pathspec 不参与选提交，日期
+     上下限同样不参与（实测 `git log --no-walk --since=<比它新> <hash>` 照样列出来）。
+     于是把每个候选当成一次只含它自己的走查：`rev-list -1 <cand> --not <cand>^@`
+     里除了 cand 没有别的提交，author / 日期 / path 的过滤就是 `git log <ref> -- <path>`
+     那一套（含 merge 的 TREESAME 规则）；输出等于 cand 才算通过。没有筛选参数时
+     这一趟整个省掉。 */
+  const hasFilter =
+    filters.author.length > 0 || filters.since.length > 0
+    || filters.until.length > 0 || filters.path.length > 0
+  let matching = reachable
+  if (hasFilter) {
+    matching = []
+    for (let i = 0; i < reachable.length; i += 1) {
+      const passArgv = ['rev-list', '-1']
+      if (filters.author.length > 0) passArgv.push('--author=' + filters.author)
+      if (filters.since.length > 0) passArgv.push('--since=' + filters.since)
+      if (filters.until.length > 0) passArgv.push('--until=' + filters.until)
+      passArgv.push(reachable[i])
+      passArgv.push('--not')
+      /* 根提交展开为空，git 接受末尾这个光秃秃的 `--not`（行为同「没有要排除的」）。 */
+      passArgv.push(reachable[i] + '^@')
+      if (filters.path.length > 0) {
+        passArgv.push('--')
+        passArgv.push(filters.path)
+      }
+      const pass = await git(args, passArgv, null, {})
+      if (pass.exitCode !== 0) continue
+      if (pass.stdout.trim().toLowerCase() === reachable[i]) matching.push(reachable[i])
+    }
+  }
+  if (matching.length === 0) return []
+
+  /* 记录本身：同一份格式、同一个 --date-order。筛选条件已经在上一步过掉了。 */
+  const readArgv = ['-c', 'core.quotePath=false', 'log', '--no-walk', '--date-order', LOG_RECORD_FORMAT]
+  for (let i = 0; i < matching.length; i += 1) readArgv.push(matching[i])
+  const read = await git(args, readArgv, null, {})
+  if (read.exitCode !== 0) return []
+  return parseCommitRecords(read.stdout)
+}
+
 async function readGraph(input, repo) {
   const args = argsFor(input)
   const requested = input != null && typeof input.maxCount === 'number' && input.maxCount > 0 ? Math.floor(input.maxCount) : 200
@@ -279,7 +393,7 @@ async function readGraph(input, repo) {
      79d-expose.js 对 %b 的既有处理同一款），body 中再出现 \x1f 至多截短 body
      自己 —— 79d 把 %b 放在中间字段都接受这个风险，这里放在末位只会更保守。 */
   const argv = ['-c', 'core.quotePath=false', 'log', '--max-count=' + String(maxCount + 1), '--date-order',
-    '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1f%P%x1f%b%x1e']
+    LOG_RECORD_FORMAT]
   if ((search.length > 0 && regex !== true) || author.length > 0) argv.push('--fixed-strings')
   if (search.length > 0) {
     argv.push('--grep=' + search)
@@ -316,8 +430,51 @@ async function readGraph(input, repo) {
     return { ok: false, repo: repo === undefined ? null : repo, error: 'not-a-repository', stderr: logged.stderr, noGit: gitMissing(logged), currentBranch: currentBranch, ref: ref, commits: [], rows: [], lanes: 1 }
   }
   const parsed = parseCommitRecords(logged.stdout)
-  const hasMore = parsed.length > maxCount
-  const commits = hasMore ? parsed.slice(0, maxCount) : parsed
+  /* ── 消息匹配之外，再按提交 ID 前缀匹配一次 ──
+     搜索词像 hash 时（4–40 位十六进制、且没开 `.*`），把 hash 命中的提交并进
+     消息命中的那批：按完整 hash 去重，再按作者时间（记录里的 `aI`）倒序重排 ——
+     两批各自是顺序好的，合起来只有这一个顺序是两方都认的。maxCount 与 hasMore
+     在合并之后才算，否则 hash 命中的那几条会被消息那批的页边界挤掉。 */
+  const hashPrefix = hashSearchOf(search, regex)
+  let matched = parsed
+  if (hashPrefix.length > 0) {
+    let byHash = []
+    try {
+      byHash = await hashCommitRecords(args, hashPrefix, ref, allRefs, {
+        author: author, since: since, until: until, path: path,
+      })
+    } catch (error) {
+      /* 多出来的这条通道失败，不等于这次读取失败：消息匹配照旧是答案。 */
+      console.error('dsh-git-idea: hash search failed; showing message matches only', String(error))
+      byHash = []
+    }
+    if (byHash.length > 0) {
+      const seen = {}
+      const merged = []
+      for (let i = 0; i < parsed.length; i += 1) {
+        seen[parsed[i].hash] = true
+        merged.push(parsed[i])
+      }
+      for (let i = 0; i < byHash.length; i += 1) {
+        if (seen[byHash[i].hash] === true) continue
+        seen[byHash[i].hash] = true
+        merged.push(byHash[i])
+      }
+      merged.sort(function (a, b) {
+        const left = Date.parse(a.date)
+        const right = Date.parse(b.date)
+        const lt = isNaN(left) ? 0 : left
+        const rt = isNaN(right) ? 0 : right
+        if (lt !== rt) return rt - lt
+        /* 同一秒的提交（脚本里连着造的那几条）也要有确定次序，否则同一份输入
+           两次读取的图可能不一样。 */
+        return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0
+      })
+      matched = merged
+    }
+  }
+  const hasMore = matched.length > maxCount
+  const commits = hasMore ? matched.slice(0, maxCount) : matched
   /* ── a filtered list is laid out on the history it was filtered out of ──
 
      Anything that *hides* commits — the search box, an author, a date range, a

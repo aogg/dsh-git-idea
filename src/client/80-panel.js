@@ -6829,12 +6829,12 @@
 
       const searchBox = h('div', {
         key: 'search', className: 'dsh-git-logsearch',
-        title: '按提交信息筛选（字面量匹配），回车生效',
+        title: '按提交信息或提交 ID 前缀筛选（短 hash / 完整 40 位都行），回车生效',
       },
         h('span', { key: 'i', className: 'dsh-git-logsearch-ico' }, h(Icon, { name: 'search', size: 13 })),
         h('input', {
           key: 'q', className: 'dsh-git-logsearch-input',
-          placeholder: '搜索提交信息…',
+          placeholder: '搜索提交信息或 ID 前缀…',
           value: searchDraft,
           onChange: function (event) { setSearchDraft(event.target.value) },
           onKeyDown: function (event) { if (event.key === 'Enter') setSearch(searchDraft.trim()) },

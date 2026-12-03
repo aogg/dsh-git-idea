@@ -29,7 +29,7 @@ ok('工具栏只有一行', byClass(t, 'dsh-git-tools').length === 1)
 ok('旧的第二排筛选框没了', byClass(t, 'dsh-git-filters').length === 0)
 ok('旧的「筛选」开关按钮没了', buttons(byClass(t, 'dsh-git-tools')[0]).every((b) => textOf(b).indexOf('筛选') < 0))
 ok('搜索框带放大镜', byClass(t, 'dsh-git-logsearch').length === 1 && byClass(t, 'dsh-git-logsearch-ico').length === 1)
-ok('搜索框 placeholder 是「搜索提交信息…」', byClass(t, 'dsh-git-logsearch-input')[0].props.placeholder === '搜索提交信息…')
+ok('搜索框 placeholder 写明提交信息或提交 ID 前缀', byClass(t, 'dsh-git-logsearch-input')[0].props.placeholder === '搜索提交信息或 ID 前缀…')
 /* 「行：」显示选择器（不是筛选）搬到了工具条最右端、提交计数的紧左边（见下面
    dsh-git-tail 的断言）：它也还是一个 .dsh-git-lf，但触发器从原生 select 换成了
    整枚可点的按钮（dsh-git-msgsel-btn，浮动面板与分支范围同款），不再是
